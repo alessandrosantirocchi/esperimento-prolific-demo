@@ -171,9 +171,9 @@ class IntroductionTests(unittest.TestCase):
         self.assertNotIn("recognition_plan", app.session_state)
         self.assertEqual([e["event_type"] for e in app.session_state["feed_events"]], ["demographics_submitted"])
         text = " ".join(item.value for item in app.markdown)
-        for label in ("Scorri al tuo ritmo", "Like", "Dislike", "commenteresti", "seconda fase"):
+        for label in ("Scorri al tuo ritmo", "Like", "Dislike", "commenteresti", "Continua"):
             self.assertIn(label, text)
-        for spoiler in ("OLD", "NEW", "riconoscimento", "memoria", "GAN", "Transformer"):
+        for spoiler in ("OLD", "NEW", "riconoscimento", "memoria", "GAN", "Transformer", "seconda fase"):
             self.assertNotIn(spoiler, text)
         calls = self.storage.call_count
         app.run()
