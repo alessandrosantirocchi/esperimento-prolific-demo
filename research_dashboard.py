@@ -1,6 +1,7 @@
 """Password-protected exports and explicit management of participant sessions."""
 
 import hashlib
+import html
 import hmac
 import json
 import os
@@ -244,7 +245,30 @@ def render_dashboard():
                       "Confidenza (1–5)": details.get("confidence", ""),
                       "Tempo confidenza (ms)": details.get("confidence_response_time_ms", ""),
                       "Ricevuta dal server (UTC)": event.get("server_received_ts", "")})
-    st.dataframe(table, width="stretch", hide_index=True)
-    if len(memory) > 500:
-        st.caption("Anteprima limitata alle prime 500 risposte. Il download include tutte le risposte filtrate.")
+    # Static HTML preview avoids the browser-side data-grid module import.
+    # CSV/JSON downloads above still contain every filtered response.
+    if table:
+        headings = list(table[0])
+        header = "".join(f"<th>{html.escape(str(key))}</th>" for key in headings)
+        rows = "".join(
+            "<tr>" + "".join(
+                f"<td>{html.escape(str(record.get(key, '')))}</td>"
+                for key in headings
+            ) + "</tr>"
+            for record in table[:100]
+        )
+        st.markdown(
+            '<div style="max-width:100%;overflow-x:auto;border:1px solid #e5e7eb;'
+            'border-radius:8px;"><table style="border-collapse:collapse;'
+            'min-width:100%;font-size:0.83rem;"><thead><tr>'
+            + header + '</tr></thead><tbody>' + rows + '</tbody></table></div>'
+            '<style>th,td{padding:9px 12px;text-align:left;white-space:nowrap;'
+            'border-bottom:1px solid #e5e7eb;}th{background:#f8fafc;'
+            'font-weight:600;}</style>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.info("Nessuna risposta di memoria da mostrare con i filtri selezionati.")
+    if len(memory) > 100:
+        st.caption("Anteprima limitata alle prime 100 risposte. I download comprendono tutte le risposte filtrate.")
     render_deletion(events, filtered)
