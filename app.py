@@ -192,7 +192,7 @@ if not st.session_state.get("intro_consent_accepted", False):
     with st.container(key="study_intro"):
         st.markdown(
             '<div class="intro-topline"><div class="intro-brand">Social Feed<span> ●</span></div>'
-            '<span class="intro-demo">Versione dimostrativa</span></div>', unsafe_allow_html=True,
+            '<span class="intro-demo">Studio di ricerca</span></div>', unsafe_allow_html=True,
         )
         st.title("Faces in the Digital Age")
         st.markdown(
@@ -372,7 +372,7 @@ if not st.session_state.get("demographics_completed", False) and not st.session_
         with st.form("participant_details_form", border=False):
             gender = st.selectbox("Genere", list(GENDER_OPTIONS), index=None, format_func=GENDER_OPTIONS.get,
                                   placeholder="Seleziona una risposta", key="demographic_gender")
-            age = st.number_input("Età (anni compiuti)", min_value=0, value=None, step=1,
+            age = st.number_input("Età (anni compiuti)", min_value=18, value=None, step=1,
                                   placeholder="Inserisci la tua età", key="demographic_age")
             education = st.selectbox("Titolo di studio più alto conseguito", list(EDUCATION_OPTIONS), index=None,
                                      format_func=EDUCATION_OPTIONS.get, placeholder="Seleziona una risposta",
