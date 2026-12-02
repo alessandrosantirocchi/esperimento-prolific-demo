@@ -228,8 +228,7 @@ if not st.session_state.get("intro_consent_accepted", False):
         st.markdown(
             '<div class="intro-next"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
             '<path d="M4 12h16m-6-6 6 6-6 6"/></svg>'
-            '<p>Alla fine del feed, premi <strong>Continua</strong>. Seguirà una '
-            '<strong>seconda fase</strong>: riceverai le istruzioni prima di iniziarla.</p></div>',
+            '<p>Esplora il feed fino in fondo e poi premi <strong>Continua</strong>.</p></div>',
             unsafe_allow_html=True,
         )
         st.caption(
@@ -452,7 +451,7 @@ if not st.session_state.get("feed_instructions_completed", False) and not st.ses
               </div>
               <div class="feed-guide-step" role="listitem">
                 <span class="feed-guide-icon"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span>
-                <div><h2>Quando hai finito</h2><p>In fondo al feed premi <strong>Continua</strong>. Seguirà una seconda fase: riceverai nuove istruzioni prima di iniziarla.</p></div>
+                <div><h2>Quando hai finito</h2><p>Esplora il feed fino in fondo e poi premi <strong>Continua</strong>.</p></div>
               </div>
             </div>
         """, unsafe_allow_html=True)
