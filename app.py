@@ -235,28 +235,85 @@ if not st.session_state.get("intro_consent_accepted", False):
             "La partecipazione è volontaria. Puoi interrompere in qualsiasi "
             "momento chiudendo la pagina."
         )
-        with st.expander("Consenso informato", expanded=False):
-            st.caption("Versione dimostrativa: le informazioni seguenti devono essere completate prima della raccolta dati.")
-            st.markdown(
-                "- [DA COMPLETARE: gruppo di ricerca, istituzione e contatti]\n"
-                "- [DA COMPLETARE: requisiti, durata, rischi/disagi e benefici, "
-                "compenso e conseguenze dell'interruzione]\n"
-                "- [DA COMPLETARE: dati raccolti (genere, età, istruzione e risposte), codici di partecipazione e sessione, privacy, "
-                "conservazione, accesso e ritiro dei dati con relativi limiti]\n"
-                "- [DA COMPLETARE: eventuale revisione etica e contatti per diritti e reclami]"
-            )
+        with st.expander("Informativa e consenso alla partecipazione", expanded=False):
+            st.markdown("""
+**Titolo dello studio:** Faces in the Digital Age — elaborazione e memoria dei volti nei social media.
+
+**Responsabile della ricerca:** Dott. Alessandro Santirocchi.
+
+**Approvazione etica:** Secondo le informazioni fornite dal responsabile della ricerca,
+lo studio è stato approvato dagli organismi etici competenti di Sapienza Università
+di Roma e Università Mercatorum. Gli estremi dei rispettivi provvedimenti sono
+disponibili presso il responsabile della ricerca.
+
+**Scopo e procedura.** Lo studio esamina come vengono osservate, valutate e
+ricordate immagini di volti in un ambiente digitale. Ti verrà chiesto di scorrere
+un feed simile a un social network, eventualmente interagire con i post e,
+successivamente, riconoscere alcune immagini e valutare quanto sei sicuro delle
+risposte. Prima della prova raccoglieremo età, genere e titolo di studio.
+Non esistono risposte giuste o sbagliate nella fase di interazione con il feed.
+
+**Partecipazione volontaria.** La partecipazione è volontaria; puoi interrompere
+in qualsiasi momento chiudendo la pagina, senza dover fornire spiegazioni.
+La possibilità di ritirare i dati già inviati dipende dalla loro identificabilità
+e dalle modalità di conservazione indicate nell'informativa privacy.
+
+**Dati e riservatezza.** Verranno registrate le risposte e le interazioni con
+l'interfaccia, inclusi tempi di visualizzazione, reazioni e tempi di risposta.
+I risultati scientifici saranno presentati in forma aggregata, senza
+identificazione individuale.
+
+**Contatto per informazioni:** Dott. Alessandro Santirocchi
+(indirizzo e-mail istituzionale da integrare prima della raccolta).
+""")
+        with st.expander("Informativa sul trattamento dei dati personali (GDPR)", expanded=False):
+            st.markdown("""
+Ai sensi dell'art. 13 del Regolamento UE 2016/679, i dati di questa ricerca
+vengono raccolti con strumenti informatici per finalità di ricerca scientifica.
+
+**Categorie di dati:** età, genere, istruzione, codice partecipante e sessione,
+risposte nei compiti di riconoscimento, sicurezza nelle risposte, interazioni
+con i post (inclusi eventuali commenti) e misure temporali di utilizzo.
+L'eventuale piattaforma di reclutamento può trattare autonomamente altri dati
+secondo le proprie condizioni.
+
+**Protezione e diffusione:** i risultati saranno pubblicati esclusivamente in
+forma aggregata. Gli accessi ai dati individuali devono essere limitati ai
+soggetti autorizzati e protetti da misure tecniche e organizzative adeguate.
+
+**Diritti:** puoi richiedere informazioni sui tuoi dati ed esercitare i diritti
+previsti dal GDPR, nei limiti applicabili alla ricerca e ai dati effettivamente
+identificabili. Puoi inoltre proporre reclamo all'autorità di controllo.
+
+**Informazioni istituzionali da completare prima della raccolta dati reali:**
+titolare o contitolari del trattamento e relativi contatti; recapiti del
+responsabile della protezione dei dati, ove applicabile; base giuridica;
+tempi di conservazione; destinatari e fornitori tecnici, inclusi eventuali
+trasferimenti extra-SEE; modalità di esercizio dei diritti e di ritiro dei dati.
+
+Questa sintesi non sostituisce l'informativa integrale approvata dalle
+istituzioni. Occorre verificarne la corrispondenza con i documenti ufficiali
+prima di reclutare partecipanti.
+""")
         accepted = st.checkbox(
-            "Ho letto le informazioni sullo studio e acconsento a partecipare "
-            "a questa dimostrazione.",
+            "Ho almeno 18 anni, ho letto l'informativa e acconsento "
+            "volontariamente alla partecipazione allo studio.",
             key="intro_consent_checkbox",
         )
+        privacy_acknowledged = st.checkbox(
+            "Dichiaro di aver preso visione dell'informativa "
+            "sul trattamento dei dati personali.",
+            key="intro_privacy_checkbox",
+        )
         if st.button(
-            "Acconsento — Inizia l'esperimento",
-            disabled=not accepted,
+            "Accetto e inizio l'esperimento",
+            disabled=not (accepted and privacy_acknowledged),
             type="primary",
             width="stretch",
-        ) and accepted:
+        ) and accepted and privacy_acknowledged:
             st.session_state.intro_consent_accepted = True
+            st.session_state.intro_privacy_acknowledged = True
+            st.session_state.intro_consent_version = "faces-consent-2026-12-02-v1"
             st.session_state.intro_consent_accepted_at = datetime.now(timezone.utc).isoformat()
             st.session_state.intro_consent_participant_id = participant_id
             st.rerun()
@@ -332,7 +389,7 @@ if not st.session_state.get("demographics_completed", False) and not st.session_
                          "phase": "demographics", "participant_id": participant_id,
                          "session_id": st.session_state.recording_session_id, **values,
                          "server_received_ts": datetime.now(timezone.utc).isoformat(),
-                         "details": {**values, "consent_accepted_at": st.session_state.intro_consent_accepted_at}}
+                         "details": {**values, "consent_accepted_at": st.session_state.intro_consent_accepted_at, "consent_version": st.session_state.get("intro_consent_version", "legacy"), "privacy_notice_acknowledged": st.session_state.get("intro_privacy_acknowledged", False)}}
                 try:
                     save_events(st.session_state.recording_session_id, [event])
                 except SessionDeletedError:
@@ -671,6 +728,8 @@ try:
             "participant_id": participant_id,
             "server_received_ts": datetime.now(timezone.utc).isoformat(),
             "details": {"consent_accepted_at": st.session_state.intro_consent_accepted_at,
+                        "consent_version": st.session_state.get("intro_consent_version", "legacy"),
+                        "privacy_notice_acknowledged": st.session_state.get("intro_privacy_acknowledged", False),
                         "post_order": st.session_state.feed_post_order,
                         "recognition_plan": st.session_state.recognition_plan,
                         "catalog_fingerprint": catalog.fingerprint,
