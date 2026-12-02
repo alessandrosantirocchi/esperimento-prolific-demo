@@ -47,6 +47,49 @@ function createFeedTracker(history) {
     indices.set(e.post_id, Math.max(indices.get(e.post_id) || 0, e.details?.exposure_index || 0));
   }
   let root, images, emit, observer, interval, frame, rendering = false;
+  const firstSeen = new Map();
+  const scroll = {distance_px:0, active_ms:0, reversals:0, sample_count:0,
+                  last_position:null, last_time:null, last_direction:0, target:null};
+  let deviceRecorded = history.some(e => e.event_type === 'feed_device');
+  let lastScrollReport = 0;
+  const scrollTarget = target => {
+    if (target === document || target === window || target === document.body ||
+        target === document.documentElement) return document.scrollingElement;
+    if (target instanceof Element && target.scrollHeight > target.clientHeight + 1) return target;
+    return document.scrollingElement;
+  };
+  const measureScroll = event => {
+    if (document.hidden || !document.hasFocus() || !root?.isConnected) return;
+    const target = scrollTarget(event.target);
+    if (!target || (!root.contains(target) && !target.contains(root))) return;
+    const pos = target.scrollTop, now = performance.now();
+    if (scroll.last_position !== null && scroll.target === target) {
+      const delta = pos - scroll.last_position, dt = now-scroll.last_time;
+      if (dt > 0 && dt < 1200 && Math.abs(delta) >= 1 && Math.abs(delta) <= 1500) {
+        const direction = Math.sign(delta);
+        if (scroll.last_direction && direction !== scroll.last_direction) scroll.reversals++;
+        scroll.last_direction = direction;
+        scroll.distance_px += Math.abs(delta);
+        scroll.active_ms += dt;
+        scroll.sample_count++;
+      }
+    } else scroll.last_direction = 0;
+    scroll.target = target;scroll.last_position = pos;scroll.last_time = now;
+  };
+  const reportScroll = () => {
+    if (!scroll.sample_count || !emit) return;
+    emit('feed_scroll', null, {tracking_version:FEED_TRACKING_VERSION,
+      distance_px:Math.round(scroll.distance_px), active_ms:Math.round(scroll.active_ms),
+      reversals:scroll.reversals, sample_count:scroll.sample_count,
+      speed_px_per_s:scroll.active_ms>0?Math.round(scroll.distance_px/scroll.active_ms*1000*100)/100:0});
+  };
+  const deviceInfo = () => ({tracking_version:FEED_TRACKING_VERSION,
+    device_class: (navigator.userAgentData?.mobile ?? /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent))?'mobile':'desktop',
+    viewport_width_px:Math.round(window.visualViewport?.width || innerWidth),
+    viewport_height_px:Math.round(window.visualViewport?.height || innerHeight),
+    pixel_ratio:Math.round((window.devicePixelRatio || 1)*100)/100,
+    touch_capable:navigator.maxTouchPoints>0});
+
   let focused = document.hasFocus(), attached = false;
   let started = history.some(e => e.event_type === 'feed_tracking_started');
   let finalized = history.some(e => e.event_type === 'feed_tracking_finalized');
@@ -78,7 +121,7 @@ function createFeedTracker(history) {
       const index = (indices.get(id) || 0) + 1;
       indices.set(id, index);
       const exposure = {id: feedEventId(), index, start: now, client: new Date().toISOString()};
-      active.set(id, exposure);report(id, exposure, false, 'start', now);
+      active.set(id, exposure);if (!firstSeen.has(id)) firstSeen.set(id,now);report(id, exposure, false, 'start', now);
     }
   };
   const schedule = () => {if (!frame) frame = requestAnimationFrame(() => {frame = null;update();});};
@@ -90,6 +133,7 @@ function createFeedTracker(history) {
     clearInterval(interval);cancelAnimationFrame(frame);frame = null;
     observer?.disconnect();
     document.removeEventListener('scroll', schedule, true);
+    document.removeEventListener('scroll', measureScroll, true);
     document.removeEventListener('visibilitychange', visibility);
     window.removeEventListener('resize', schedule);
     window.removeEventListener('blur', blur);window.removeEventListener('focus', focus);
@@ -103,9 +147,11 @@ function createFeedTracker(history) {
       root = nextRoot;images = getImages;emit = signal;
       if (finalized) return;
       if (!started) {started = true;emit('feed_tracking_started', null, {tracking_version: FEED_TRACKING_VERSION});}
+      if (!deviceRecorded) {deviceRecorded = true;emit('feed_device',null,deviceInfo());}
       if (!attached) {
         attached = true;focused = document.hasFocus();
         document.addEventListener('scroll', schedule, {capture:true, passive:true});
+        document.addEventListener('scroll', measureScroll, {capture:true,passive:true});
         document.addEventListener('visibilitychange', visibility);
         window.addEventListener('resize', schedule);
         window.addEventListener('blur', blur);window.addEventListener('focus', focus);
@@ -118,6 +164,7 @@ function createFeedTracker(history) {
         interval = setInterval(() => {
           update();
           for (const [id, exposure] of active) report(id, exposure, false, 'checkpoint');
+          if (scroll.sample_count && performance.now()-lastScrollReport>4000) {reportScroll();lastScrollReport=performance.now();}
           if (!root?.isConnected) {pause('unmount');stop();}
         }, 2000);
       }
@@ -130,9 +177,13 @@ function createFeedTracker(history) {
       update();
     },
     update,
+    interactionLatency(postId) {
+      const start = firstSeen.get(postId);
+      return start === undefined ? null : Math.max(0,Math.round(performance.now()-start));
+    },
     finalize() {
       if (finalized) return;
-      update();pause('phase_end');finalized = true;stop();
+      update();pause('phase_end');reportScroll();finalized = true;stop();
       emit('feed_tracking_finalized', null, {tracking_version: FEED_TRACKING_VERSION});
     },
     cleanup() {setTimeout(() => {if (!root?.isConnected) {pause('unmount');stop();}}, 0);}
