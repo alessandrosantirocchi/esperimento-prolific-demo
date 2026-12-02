@@ -12,8 +12,8 @@ EDUCATION_OPTIONS = {"high_school": "Diploma di scuola superiore", "bachelor": "
 def validate_demographics(gender, age, education):
     if (not isinstance(gender, str) or gender not in GENDER_OPTIONS
             or not isinstance(education, str) or education not in EDUCATION_OPTIONS
-            or type(age) is not int or age < 0):
-        raise ValueError("Completa i tre campi. Indica l'età in anni compiuti.")
+            or type(age) is not int or age < 18):
+        raise ValueError("Completa i tre campi. Per partecipare devi avere almeno 18 anni.")
     return dict(zip(DEMOGRAPHIC_FIELDS, (gender, age, education)))
 
 
