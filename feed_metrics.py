@@ -16,6 +16,9 @@ FEED_METRIC_COLUMNS = (
     "remove_dislike_count", "saved", "comment_open_count", "comment_count",
     "shared_count", "interaction_count", "metrics_status", "metrics_missing",
     "feed_finalized", "tracking_version",
+    "first_reaction_latency_ms", "scroll_distance_px", "scroll_active_ms",
+    "scroll_speed_px_per_s", "scroll_reversals", "scroll_sample_count",
+    "device_class", "viewport_width_px", "viewport_height_px", "pixel_ratio", "touch_capable",
 )
 
 
@@ -60,6 +63,25 @@ def feed_metrics_rows(events, finalized_only=True):
         if finalized_only and not phase_ended:
             continue
         status = "complete" if tracked and finalized else "incomplete" if tracked else "unavailable"
+        # Scroll events are cumulative snapshots: do not sum checkpoints.
+        scroll_snapshots = [e.get("details", {}) for e in rows
+                            if e.get("event_type") == "feed_scroll" and isinstance(e.get("details"), dict)]
+        scroll_summary = max(scroll_snapshots, key=lambda x:x.get("sample_count", 0), default={})
+        device_summary = next((e.get("details", {}) for e in rows
+                               if e.get("event_type") == "feed_device"
+                               and isinstance(e.get("details"), dict)), {})
+        session_fields = {
+            "scroll_distance_px":scroll_summary.get("distance_px"),
+            "scroll_active_ms":scroll_summary.get("active_ms"),
+            "scroll_speed_px_per_s":scroll_summary.get("speed_px_per_s"),
+            "scroll_reversals":scroll_summary.get("reversals"),
+            "scroll_sample_count":scroll_summary.get("sample_count"),
+            "device_class":device_summary.get("device_class"),
+            "viewport_width_px":device_summary.get("viewport_width_px"),
+            "viewport_height_px":device_summary.get("viewport_height_px"),
+            "pixel_ratio":device_summary.get("pixel_ratio"),
+            "touch_capable":device_summary.get("touch_capable"),
+        }
         post_events = defaultdict(list)
         for event in rows:
             if event.get("phase", "feed") == "feed" and event.get("post_id") in order:
@@ -75,6 +97,7 @@ def feed_metrics_rows(events, finalized_only=True):
                    "metrics_status": status, "metrics_missing": int(status != "complete"),
                    "feed_finalized": int(finalized), "tracking_version": TRACKING_VERSION if tracked else "",
                    **{name: None for name in DURATION_FIELDS},
+                   **session_fields, "first_reaction_latency_ms":None,
                    **{name: 0 for name in ("liked", "like_count", "unlike_count", "disliked", "dislike_count",
                       "remove_dislike_count", "saved", "comment_open_count", "comment_count", "shared_count", "interaction_count")}}
             exposures, actions = {}, set()
@@ -88,6 +111,11 @@ def feed_metrics_rows(events, finalized_only=True):
                     exposure["closed"] |= info["closed"]
                 if kind not in SOCIAL_TYPES:
                     continue
+                if kind in {"like","dislike"} and info.get("first_reaction") is True:
+                    latency = info.get("interaction_latency_ms")
+                    if type(latency) in {int,float} and math.isfinite(latency) and latency>=0:
+                        if row["first_reaction_latency_ms"] is None:
+                            row["first_reaction_latency_ms"] = latency
                 if kind == "comment_submit" and not str(info.get("text", "")).strip():
                     continue
                 action_id = info.get("action_id")
