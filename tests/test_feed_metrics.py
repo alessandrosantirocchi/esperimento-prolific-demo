@@ -88,6 +88,41 @@ class FeedMetricsTests(unittest.TestCase):
         self.assertEqual(decoded[0]["total_view_duration_ms"], "400")
         self.assertEqual(decoded[2]["view_count"], "0")
 
+
+    def test_new_behavioral_metrics_are_exported_without_double_counting_checkpoints(self):
+        records = self.complete(
+            view("first", 1, 1200, True),
+            event("feed_device", tracking_version=1, device_class="mobile",
+                  viewport_width_px=390, viewport_height_px=800, pixel_ratio=3, touch_capable=True),
+            event("feed_scroll", tracking_version=1, distance_px=300, active_ms=700,
+                  speed_px_per_s=428.57, reversals=1, sample_count=3),
+            event("feed_scroll", tracking_version=1, distance_px=900, active_ms=1600,
+                  speed_px_per_s=562.5, reversals=2, sample_count=7),
+            event("like", "p1", action_id="first", first_reaction=True, interaction_latency_ms=825),
+            event("unlike", "p1", action_id="second"),
+            event("dislike", "p1", action_id="third", first_reaction=False))
+        rows = feed_metrics_rows(records)
+        self.assertEqual(len(rows), 2)
+        first = rows[0]
+        self.assertEqual(first["first_reaction_latency_ms"], 825)
+        self.assertIsNone(rows[1]["first_reaction_latency_ms"])
+        self.assertEqual(first["scroll_distance_px"], 900)
+        self.assertEqual(first["scroll_reversals"], 2)
+        self.assertEqual(first["scroll_sample_count"], 7)
+        self.assertEqual(first["scroll_speed_px_per_s"], 562.5)
+        self.assertEqual(first["device_class"], "mobile")
+        self.assertEqual(first["viewport_width_px"], 390)
+        self.assertEqual(rows[1]["scroll_distance_px"], 900)
+        decoded = list(csv.DictReader(io.StringIO(csv_bytes(rows, FEED_METRIC_COLUMNS).decode("utf-8-sig"))))
+        self.assertEqual(decoded[0]["first_reaction_latency_ms"], "825")
+        self.assertEqual(decoded[0]["device_class"], "mobile")
+
+    def test_legacy_sessions_have_missing_not_fabricated_new_metrics(self):
+        rows = feed_metrics_rows(self.complete(view("first", 1, 500, True)))
+        self.assertIsNone(rows[0]["scroll_speed_px_per_s"])
+        self.assertIsNone(rows[0]["first_reaction_latency_ms"])
+        self.assertIsNone(rows[0]["device_class"])
+
     def test_invalid_durations_and_identifiers_are_rejected(self):
         base = view("ok", 1, 100, True)["details"]
         self.assertTrue(valid_view_details(base))
