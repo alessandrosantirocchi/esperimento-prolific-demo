@@ -61,11 +61,17 @@ function createFeedTracker(history) {
   const measureScroll = event => {
     if (document.hidden || !document.hasFocus() || !root?.isConnected) return;
     const target = scrollTarget(event.target);
-    if (!target || (!root.contains(target) && !target.contains(root))) return;
+    // Traverse shadow-host boundaries, as Streamlit v2 renders in a shadow root.
+    let ancestor = root, belongsToFeed = false;
+    while (ancestor) {
+      if (ancestor === target) {belongsToFeed = true;break;}
+      ancestor = ancestor.parentElement || ancestor.getRootNode()?.host || null;
+    }
+    if (!target || (!root.contains(target) && !belongsToFeed)) return;
     const pos = target.scrollTop, now = performance.now();
     if (scroll.last_position !== null && scroll.target === target) {
       const delta = pos - scroll.last_position, dt = now-scroll.last_time;
-      if (dt > 0 && dt < 1200 && Math.abs(delta) >= 1 && Math.abs(delta) <= 1500) {
+      if (dt > 0 && dt < 1200 && Math.abs(delta) >= 4 && Math.abs(delta) <= 1500) {
         const direction = Math.sign(delta);
         if (scroll.last_direction && direction !== scroll.last_direction) scroll.reversals++;
         scroll.last_direction = direction;
