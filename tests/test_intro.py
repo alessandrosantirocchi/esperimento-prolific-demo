@@ -49,6 +49,7 @@ class IntroductionTests(unittest.TestCase):
     def start_recognition(self):
         app = AppTest.from_file(str(APP)).run()
         app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
         app.button[0].click().run()
         self.complete_details(app)
         app.session_state["experiment_phase"] = "recognition_intro"
@@ -70,14 +71,21 @@ class IntroductionTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(app.title[0].value, "Faces in the Digital Age")
         self.assertEqual(len(app.warning), 0)
-        self.assertEqual(app.expander[0].label, "Consenso informato")
-        self.assertTrue(any("DA COMPLETARE" in text.value for text in app.markdown))
+        self.assertEqual(app.expander[0].label, "Informativa e consenso alla partecipazione")
+        self.assertEqual(app.expander[1].label, "Informativa sul trattamento dei dati personali (GDPR)")
+        self.assertTrue(any("Sapienza" in text.value for text in app.markdown))
+        self.assertEqual(len(app.checkbox), 2)
         self.assertTrue(app.button[0].disabled)
         self.assertNotIn("feed_events", app.session_state)
         app.checkbox[0].check().run()
+        self.assertTrue(app.button[0].disabled)
+        app.checkbox[1].check().run()
         self.assertFalse(app.button[0].disabled)
         self.assertFalse(app.session_state.get("intro_consent_accepted", False))
         app.checkbox[0].uncheck().run()
+        self.assertTrue(app.button[0].disabled)
+        app.checkbox[0].check().run()
+        app.checkbox[1].uncheck().run()
         self.assertTrue(app.button[0].disabled)
 
     def test_acceptance_preserves_participant_and_survives_rerun(self):
@@ -86,6 +94,7 @@ class IntroductionTests(unittest.TestCase):
         self.assertTrue(participant.startswith("P_"))
         self.assertEqual(uuid.UUID(hex=participant[2:]).version, 4)
         app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
         app.button[0].click().run()
         self.complete_details(app)
         self.assertFalse(app.exception)
@@ -129,6 +138,7 @@ class IntroductionTests(unittest.TestCase):
     def test_active_legacy_session_retains_its_original_participant_code(self):
         app = AppTest.from_file(str(APP)).run()
         app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
         app.button[0].click().run()
         self.complete_details(app)
         session = app.session_state["recording_session_id"]
@@ -149,6 +159,7 @@ class IntroductionTests(unittest.TestCase):
     def test_feed_instructions_follow_demographics_before_faces_and_timers(self):
         app = AppTest.from_file(str(APP)).run()
         app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
         app.button[0].click().run()
         participant = app.session_state["participant_id"]
         session = app.session_state["recording_session_id"]
@@ -185,6 +196,7 @@ class IntroductionTests(unittest.TestCase):
     def test_demographics_are_required_between_consent_and_feed(self):
         app = AppTest.from_file(str(APP)).run()
         app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
         app.button[0].click().run()
         self.assertEqual(app.title[0].value, "Prima di iniziare")
         self.assertTrue(all(s.value is None for s in app.selectbox))
@@ -194,11 +206,11 @@ class IntroductionTests(unittest.TestCase):
         app.button[0].click().run()
         self.assertEqual(len(app.error), 1)
         self.assertNotIn("stimulus_selection", app.session_state)
-        self.complete_details(app, gender="prefer_not_to_say", age=0, education="other")
+        self.complete_details(app, gender="prefer_not_to_say", age=18, education="other")
         self.assertFalse(app.exception)
         self.assertTrue(app.session_state["demographics_completed"])
         self.assertEqual(app.session_state["participant_demographics"],
-                         {"participant_gender":"prefer_not_to_say", "participant_age":0, "participant_education":"other"})
+                         {"participant_gender":"prefer_not_to_say", "participant_age":18, "participant_education":"other"})
         self.assertEqual(len(app.selectbox), 0)
         profile = [e for e in app.session_state["feed_events"] if e["event_type"] == "demographics_submitted"]
         self.assertEqual(len(profile), 1)
@@ -216,6 +228,7 @@ class IntroductionTests(unittest.TestCase):
         with patch("image_assets.prepare_image", wraps=prepare_image) as image_loader:
             app = AppTest.from_file(str(APP)).run()
             app.checkbox[0].check().run()
+            app.checkbox[1].check().run()
             app.button[0].click().run()
             self.complete_details(app, start_feed=False)
             image_loader.assert_not_called()
@@ -240,6 +253,7 @@ class IntroductionTests(unittest.TestCase):
     def test_memory_preparation_failure_keeps_instructions_and_can_be_retried(self):
         app = AppTest.from_file(str(APP)).run()
         app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
         app.button[0].click().run()
         self.complete_details(app)
         plan = list(app.session_state["recognition_plan"])
@@ -273,6 +287,7 @@ class IntroductionTests(unittest.TestCase):
             app = AppTest.from_file(str(APP)).run()
             self.assertFalse(app.exception)
             app.checkbox[0].check().run()
+            app.checkbox[1].check().run()
             app.button[0].click().run()
             self.complete_details(app)
             self.assertFalse(app.exception)
@@ -293,6 +308,7 @@ class IntroductionTests(unittest.TestCase):
     def test_previous_protocol_session_stops_before_adding_new_events(self):
         app = AppTest.from_file(str(APP)).run()
         app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
         app.button[0].click().run()
         self.complete_details(app)
         calls = self.storage.call_count
@@ -307,6 +323,7 @@ class IntroductionTests(unittest.TestCase):
         self.storage.side_effect = sqlite3.OperationalError("database is locked")
         app = AppTest.from_file(str(APP)).run()
         app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
         app.button[0].click().run()
         self.complete_details(app)
         self.assertFalse(app.exception)
@@ -331,6 +348,7 @@ class IntroductionTests(unittest.TestCase):
         self.storage.side_effect = fail_start
         app = AppTest.from_file(str(APP)).run()
         app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
         app.button[0].click().run()
         self.complete_details(app)
         self.assertEqual(len(app.error), 1)
@@ -344,6 +362,7 @@ class IntroductionTests(unittest.TestCase):
     def test_memory_instructions_appear_only_after_first_phase(self):
         app = AppTest.from_file(str(APP)).run()
         app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
         app.button[0].click().run()
         self.complete_details(app)
         self.assertFalse(app.exception)
