@@ -9,13 +9,13 @@ from stimulus_catalog import public_history
 
 
 class ParticipantDataTests(unittest.TestCase):
-    def test_incomplete_or_invalid_answers_are_rejected_without_age_eligibility_rule(self):
+    def test_incomplete_invalid_or_underage_answers_are_rejected(self):
         for values in ((None,24,"bachelor"),("woman",None,"bachelor"),("woman",24,None),
-                       ("invalid",24,"bachelor"),("woman",-1,"bachelor"),("woman",24.5,"bachelor"),
+                       ("invalid",24,"bachelor"),("woman",-1,"bachelor"),("woman",0,"bachelor"),("woman",17,"bachelor"),("woman",24.5,"bachelor"),
                        ([],24,"bachelor"),("woman",True,"bachelor")):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 validate_demographics(*values)
-        self.assertEqual(validate_demographics("prefer_not_to_say",0,"other")["participant_age"],0)
+        self.assertEqual(validate_demographics("prefer_not_to_say",18,"other")["participant_age"],18)
 
     def test_profile_export_is_one_row_per_session_and_keeps_refusals(self):
         values = validate_demographics("prefer_not_to_say",24,"prefer_not_to_say")
