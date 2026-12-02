@@ -200,13 +200,14 @@ if not st.session_state.get("intro_consent_accepted", False):
             unsafe_allow_html=True,
         )
         st.write(
-            "Immagina di aprire il tuo social preferito. Troverai un feed di post "
-            "con fotografie di volti: guardali al tuo ritmo e scorri fino alla fine."
+            "Immagina di essere sul tuo social preferito, in un normale momento della giornata. "
+            "Davanti a te compariranno post con fotografie di volti: esplora il feed "
+            "in modo spontaneo, come faresti fuori da questo esperimento."
         )
         st.write(
-            "Se ti va, interagisci come faresti di solito: metti Like, lascia un "
-            "commento o esprimi un Dislike. Puoi anche passare al post successivo "
-            "senza reagire."
+            "Scorri, soffermati sui post che attirano la tua attenzione e, quando ti viene "
+            "naturale, usa Like, Dislike, commenti o salvataggi. Se un post non ti interessa, "
+            "passa oltre senza interagire. Non esiste un numero di interazioni richiesto."
         )
         st.markdown(
             '<div class="intro-actions" role="list" aria-label="Interazioni disponibili nel feed">'
@@ -438,16 +439,16 @@ if not st.session_state.get("feed_instructions_completed", False) and not st.ses
     with st.container(key="feed_instructions"):
         st.markdown('<div class="feed-guide-brand">Social Feed<span> ●</span></div>', unsafe_allow_html=True)
         st.title("Prima di aprire il feed")
-        st.write("Immagina di aprire Instagram: troverai un feed di post con fotografie di volti di persone.")
+        st.write("Immagina di aprire il tuo social preferito durante una normale pausa. Per qualche minuto, entra in questa esperienza come se stessi usando davvero un social: naviga in modo spontaneo, senza cercare di comportarti in modo diverso perché partecipi a uno studio.")
         st.markdown("""
             <div class="feed-guide" role="list" aria-label="Come usare il feed">
               <div class="feed-guide-step" role="listitem">
                 <span class="feed-guide-icon"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v18m-5-5 5 5 5-5M17 3h4M17 8h4M17 13h4"/></svg></span>
-                <div><h2>Scorri al tuo ritmo</h2><p>Guarda i post e scorri fino alla fine del feed, come faresti normalmente su un social.</p></div>
+                <div><h2>Scorri al tuo ritmo</h2><p>Esplora i post con il tuo ritmo abituale. Fermati sui contenuti che ti interessano e passa oltre quando vuoi.</p></div>
               </div>
               <div class="feed-guide-step" role="listitem">
                 <span class="feed-guide-icon feed-guide-social"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.4 5.4 0 0 0-7.7 0L12 5.7l-1.1-1.1a5.4 5.4 0 0 0-7.7 7.7L12 21l8.8-8.7a5.4 5.4 0 0 0 0-7.7z"/></svg></span>
-                <div><h2>Interagisci liberamente</h2><p>Puoi mettere Like o Dislike, lasciare un commento o salvare un post. Puoi anche passare oltre senza reagire.</p></div>
+                <div><h2>Interagisci liberamente</h2><p>Se normalmente metteresti Like o Dislike, commenteresti o salveresti un post, fallo anche qui. Se non lo faresti, scorri senza reagire: tutte le scelte sono valide.</p></div>
               </div>
               <div class="feed-guide-step" role="listitem">
                 <span class="feed-guide-icon"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span>
@@ -653,6 +654,27 @@ for event in new_events:
                 continue
         elif event.get("event_type") in {"feed_tracking_started", "feed_tracking_finalized"}:
             if not isinstance(details, dict) or details.get("tracking_version") != TRACKING_VERSION:
+                continue
+        elif event.get("event_type") == "feed_scroll":
+            if not isinstance(details, dict) or details.get("tracking_version") != TRACKING_VERSION:
+                continue
+            fields = ("distance_px", "active_ms", "reversals", "sample_count")
+            if any(type(details.get(k)) is not int or not 0 <= details[k] <= 1000000000 for k in fields):
+                continue
+            speed = details.get("speed_px_per_s")
+            if type(speed) not in {int,float} or not math.isfinite(speed) or not 0 <= speed <= 100000:
+                continue
+        elif event.get("event_type") == "feed_device":
+            if not isinstance(details, dict) or details.get("tracking_version") != TRACKING_VERSION:
+                continue
+            if details.get("device_class") not in {"mobile", "desktop"}:
+                continue
+            if any(type(details.get(k)) is not int or not 1 <= details[k] <= 20000
+                   for k in ("viewport_width_px", "viewport_height_px")):
+                continue
+            if type(details.get("pixel_ratio")) not in {int, float} or not 0 < details["pixel_ratio"] <= 20:
+                continue
+            if type(details.get("touch_capable")) is not bool:
                 continue
         else:
             continue
