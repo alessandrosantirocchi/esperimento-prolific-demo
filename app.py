@@ -239,7 +239,7 @@ if not st.session_state.get("intro_consent_accepted", False):
             st.markdown("""
 **Titolo dello studio:** Faces in the Digital Age — elaborazione e memoria dei volti nei social media.
 
-**Responsabile della ricerca:** Dott. Alessandro Santirocchi.
+**Responsabile della ricerca:** Dott. Alessandro Santirocchi — Dipartimento di Psicologia, Sapienza Università di Roma.
 
 **Approvazione etica:** Secondo le informazioni fornite dal responsabile della ricerca,
 lo studio è stato approvato dagli organismi etici competenti di Sapienza Università
@@ -263,8 +263,7 @@ l'interfaccia, inclusi tempi di visualizzazione, reazioni e tempi di risposta.
 I risultati scientifici saranno presentati in forma aggregata, senza
 identificazione individuale.
 
-**Contatto per informazioni:** Dott. Alessandro Santirocchi
-(indirizzo e-mail istituzionale da integrare prima della raccolta).
+**Contatto per informazioni:** Dott. Alessandro Santirocchi — Dipartimento di Psicologia, Sapienza Università di Roma.\nE-mail: alessandro.santirocchi@uniroma1.it.
 """)
         with st.expander("Informativa sul trattamento dei dati personali (GDPR)", expanded=False):
             st.markdown("""
@@ -285,7 +284,7 @@ soggetti autorizzati e protetti da misure tecniche e organizzative adeguate.
 previsti dal GDPR, nei limiti applicabili alla ricerca e ai dati effettivamente
 identificabili. Puoi inoltre proporre reclamo all'autorità di controllo.
 
-**Informazioni istituzionali da completare prima della raccolta dati reali:**
+**Contatto del ricercatore:** Dott. Alessandro Santirocchi, Dipartimento di Psicologia, Sapienza Università di Roma — alessandro.santirocchi@uniroma1.it.\n\n**Informazioni istituzionali da completare prima della raccolta dati reali:**
 titolare o contitolari del trattamento e relativi contatti; recapiti del
 responsabile della protezione dei dati, ove applicabile; base giuridica;
 tempi di conservazione; destinatari e fornitori tecnici, inclusi eventuali
