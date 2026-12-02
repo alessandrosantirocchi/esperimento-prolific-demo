@@ -93,8 +93,14 @@ export default function (component) {
 
   let observer;
   let socialActionId = null;
+  const firstReactionPosts = new Set(recovered.filter(e => ['like','dislike'].includes(e.event_type)).map(e => e.post_id));
   const socialTypes = new Set(['like','unlike','dislike','remove_dislike','save','unsave','open_comments','expand_comments','comment_submit','share_confirmed']);
   const signal = (type, postId=null, details={}) => {
+    if (!recognition && (type === 'like' || type === 'dislike') && postId && !firstReactionPosts.has(postId)) {
+      firstReactionPosts.add(postId);
+      const latency = tracker?.interactionLatency(postId);
+      details = {...details, first_reaction:true, interaction_latency_ms:latency};
+    }
     const event = {
       event_id:`${Date.now()}-${Math.random().toString(36).slice(2,11)}`,
       event_type:type, post_id:postId, client_ts:new Date().toISOString(),
