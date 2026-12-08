@@ -15,7 +15,7 @@ from feed_metrics import feed_metrics_rows, FEED_METRIC_COLUMNS
 from participant_data import participant_rows, PARTICIPANT_COLUMNS
 from streamlit.errors import StreamlitSecretNotFoundError
 
-from event_store import read_events, delete_sessions
+from event_store import read_events, delete_sessions, storage_backend, postgres_dsn
 from export_data import csv_bytes, filter_events, final_reactions, REACTION_COLUMNS, REACTION_TYPES
 
 
@@ -137,6 +137,41 @@ def render_deletion(events, filtered):
         confirm_deletion(st.session_state.research_pending_delete)
 
 
+def render_restore():
+    """Authenticated recovery of a previously exported JSON event list."""
+    with st.expander("Ripristina backup JSON"):
+        st.caption("Usa solo backup autorizzati dello stesso studio, senza sessioni da escludere o già cancellate. Gli eventi con gli stessi ID non vengono duplicati. Nessun dato esistente viene sovrascritto.")
+        upload = st.file_uploader("Backup JSON", type=["json"], key="research_restore_file")
+        if upload is None:
+            return
+        try:
+            if upload.size > 50 * 1024 * 1024:
+                raise ValueError("File troppo grande")
+            rows = json.loads(upload.getvalue())
+            required = ("session_id", "event_id", "participant_id", "event_type", "server_received_ts")
+            if not isinstance(rows, list) or not rows or any(
+                not isinstance(e, dict) or any(
+                    not isinstance(e.get(k), str) or not e[k].strip() for k in required
+                ) for e in rows
+            ):
+                raise ValueError("Formato non valido")
+            json.dumps(rows, allow_nan=False)
+        except (ValueError, TypeError, UnicodeError):
+            st.error("Backup non valido. Carica un registro JSON originale esportato dall'area ricercatore.")
+            return
+        st.write(f"File: {len(rows)} eventi, {len({e['session_id'] for e in rows})} sessioni.")
+        confirmed = st.checkbox("Confermo che il backup è autorizzato e non contiene sessioni da eliminare.", key="research_restore_confirm")
+        if st.button("Importa backup nel database", disabled=not confirmed):
+            try:
+                from postgres_store import restore_events
+                restore_events(postgres_dsn(), rows)
+            except (sqlite3.Error, OSError, ValueError):
+                st.error("Ripristino non riuscito. Nessuna importazione parziale. Verifica la connessione e che nessuna sessione sia stata eliminata.")
+                return
+            st.session_state.research_restore_notice = True
+            st.rerun()
+
+
 def render_dashboard():
     st.title("Area ricercatore")
     st.caption("Risposte dei partecipanti · Esportazione dei dati salvati sul server")
@@ -168,6 +203,7 @@ def render_dashboard():
         st.button("Esci dall'area ricercatore", on_click=logout)
 
     try:
+        backend = storage_backend()
         events = read_events()
     except (sqlite3.Error, OSError, ValueError):
         st.error("Non è stato possibile leggere il database. Riprova con Aggiorna dati; i file non sono stati modificati.")
@@ -176,10 +212,19 @@ def render_dashboard():
     if notice:
         st.success(f"Eliminazione completata. Sessioni: {notice['sessions']} · Eventi: {notice['events']}.")
     with st.expander("Conservazione dei dati"):
-        st.write("Questa sezione esporta i dati presenti nel database locale. L'eliminazione è disponibile solo nella sezione dedicata, dopo selezione e conferma. Non si recuperano sessioni da server precedenti o database già persi.")
-        st.write("Su Streamlit Community Cloud il disco locale non garantisce conservazione dopo ricreazioni o redeploy. Prima della raccolta reale serve un database o un disco persistente con backup.")
+        if backend == "postgres":
+            st.success("Database PostgreSQL esterno connesso. I dati non dipendono dal disco di Streamlit.")
+            st.write("Conserva anche backup protetti e verifica periodicamente il ripristino.")
+        else:
+            st.warning("Database SQLite locale: i dati possono andare persi dopo un redeploy. Non usare per la raccolta reale su Streamlit Community Cloud.")
+        st.write("L'eliminazione richiede selezione e conferma. I backup non sono ripristinati automaticamente.")
+        st.download_button("Backup completo non filtrato (JSON)", json.dumps(events, ensure_ascii=False, indent=2).encode("utf-8"), "instalab_backup_completo.json", "application/json", disabled=not events)
+    if st.session_state.pop("research_restore_notice", False):
+        st.success("Importazione completata. Gli eventi già presenti non sono stati duplicati.")
+    if backend == "postgres":
+        render_restore()
     if not events:
-        st.info("Nessuna risposta registrata nel database di questo server.")
+        st.info("Nessuna risposta registrata nel database configurato.")
         return
 
     participants = sorted({e.get("participant_id", "") for e in events})
