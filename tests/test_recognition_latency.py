@@ -34,7 +34,7 @@ class FastRecognitionTests(unittest.TestCase):
         context = dict(st=st, math=math, sqlite3=sqlite3, SessionDeletedError=SessionDeletedError,
                        datetime=datetime, timezone=timezone, phase="recognition",
                        answered_ids=set(), seen_posts=set(), remaining_trials=plan,
-                       confidence_required=True, score_response=score_response,
+                       confidence_required=True, CONFIDENCE_SCALE_VERSION=1, score_response=score_response,
                        participant_id="P_test", participant_details={},
                        all_posts_by_id={"S00001": {"stimulus_id": "face"}},
                        posts_by_id={"S00001": {}}, METADATA_FIELDS=stimulus_catalog.METADATA_FIELDS,
