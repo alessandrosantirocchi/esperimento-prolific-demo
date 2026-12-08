@@ -23,7 +23,7 @@ class IntroductionTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.catalog = load_catalog(create_catalog(folder.name))
-        catalog = patch("stimulus_catalog.load_catalog", return_value=self.catalog)
+        catalog = patch("stimulus_catalog.load_catalog_cached", return_value=self.catalog)
         self.catalog_loader = catalog.start()
         self.addCleanup(catalog.stop)
         storage = patch("event_store.save_events")
@@ -383,6 +383,51 @@ class IntroductionTests(unittest.TestCase):
         self.assertEqual({e["participant_id"] for e in app.session_state["feed_events"]}, {participant})
         self.assertTrue(all(e["participant_age"] == 24 and e["participant_gender"] == "woman" for e in app.session_state["feed_events"]))
         self.assertTrue(any(e["event_type"] == "recognition_started" for e in app.session_state["feed_events"]))
+
+    def test_feed_gate_rejects_fast_scroll_and_accepts_all_sustained_impressions(self):
+        app = AppTest.from_file(str(APP)).run()
+        app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
+        app.button[0].click().run()
+        self.complete_details(app)
+        self.assertFalse(app.exception)
+        order = app.session_state["feed_post_order"]
+        def impressions(ms, suffix):
+            return [{"event_id": f"{suffix}-{i}", "event_type": "post_impression",
+                     "post_id": post, "details": {"impression_version": 2,
+                     "visible_duration_ms": ms, "threshold": 0.6,
+                     "visibility_basis": "image_or_viewport"}} for i, post in enumerate(order)]
+        def submit(rows):
+            component = lambda **kwargs: SimpleNamespace(events=rows)
+            with patch("streamlit.components.v2.component", return_value=component):
+                app.run()
+            self.assertFalse(app.exception)
+        submit(impressions(100, "fast") + [{"event_id": "early", "event_type": "begin_recognition"}])
+        self.assertEqual(app.session_state["experiment_phase"], "feed")
+        self.assertFalse(any(e["event_type"] == "post_impression" for e in app.session_state["feed_events"]))
+        submit(impressions(750, "valid"))
+        self.assertEqual(len([e for e in app.session_state["feed_events"] if e["event_type"] == "post_impression"]), 30)
+        submit([{"event_id": "ready", "event_type": "begin_recognition"}])
+        self.assertEqual(app.session_state["experiment_phase"], "recognition_intro")
+
+    def test_recognition_state_advances_before_component_mount(self):
+        app = self.start_recognition()
+        plan = list(app.session_state["recognition_plan"])
+        payload = {"event_id": "fast-response", "event_type": "recognition_response",
+                   "post_id": plan[0]["trial_id"], "details": {"response": plan[0]["target"],
+                   "response_time_ms": 400, "confidence": 4, "confidence_response_time_ms": 300}}
+        app.session_state["instalab_main_feed"] = {"events": [payload]}
+        rendered = []
+        def component(**kwargs):
+            rendered.append(kwargs["data"]["trial_number"])
+            return SimpleNamespace(events=[payload])
+        with patch("streamlit.components.v2.component", return_value=component):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(rendered, [2])
+        rows = [e for e in app.session_state["feed_events"] if e["event_type"] == "recognition_response"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["trial_id"], plan[0]["trial_id"])
 
     def test_confidence_is_required_and_server_rejects_invalid_values(self):
         app = self.start_recognition()
