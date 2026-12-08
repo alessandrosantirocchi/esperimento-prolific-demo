@@ -1,4 +1,4 @@
-"""Transactional local event storage; deploy on a persistent disk for durability."""
+"""Transactional event storage with optional persistent PostgreSQL backend."""
 
 from contextlib import closing
 from datetime import datetime, timezone
@@ -16,6 +16,43 @@ def _deletion_table(connection):
     connection.execute("CREATE TABLE IF NOT EXISTS deleted_sessions (session_id TEXT PRIMARY KEY, deleted_at TEXT NOT NULL)")
 
 
+def _setting(key):
+    value = os.environ.get(key)
+    if value is not None:
+        return value
+    # Streamlit secrets are loaded lazily; CLI/tests use environment variables.
+    try:
+        import streamlit as st
+        from streamlit.errors import StreamlitSecretNotFoundError
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+        if get_script_run_ctx(suppress_warning=True) is not None:
+            try:
+                return st.secrets.get(key)
+            except (StreamlitSecretNotFoundError, FileNotFoundError):
+                return None
+    except ImportError:
+        pass
+    return None
+
+
+def storage_backend():
+    mode = _setting("INSTALAB_STORAGE")
+    if mode is None:
+        mode = "postgres" if _setting("INSTALAB_DATABASE_URL") else "sqlite"
+    if mode not in ("sqlite", "postgres"):
+        raise sqlite3.DatabaseError("Invalid event storage configuration")
+    return mode
+
+
+def postgres_dsn(path=None):
+    if path is not None or storage_backend() == "sqlite":
+        return None
+    dsn = _setting("INSTALAB_DATABASE_URL")
+    if not isinstance(dsn, str) or not dsn.strip():
+        raise sqlite3.DatabaseError("Persistent database is not configured")
+    return dsn
+
+
 def database_path() -> Path:
     return Path(os.environ.get(
         "INSTALAB_DB_PATH", Path(__file__).resolve().parent / ".local-data" / "events.sqlite3"
@@ -24,6 +61,10 @@ def database_path() -> Path:
 
 def save_events(session_id: str, events: list[dict], path: Path | None = None) -> None:
     """Commit a batch atomically; repeated delivery never duplicates an event."""
+    dsn = postgres_dsn(path)
+    if dsn:
+        from postgres_store import save_events as save_postgres
+        return save_postgres(dsn, session_id, events)
     destination = path if path is not None else database_path()
     destination.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(destination, timeout=30)) as connection:
@@ -58,6 +99,10 @@ def delete_sessions(session_ids: list[str], path: Path | None = None) -> dict:
     selected = sorted(set(session_ids))
     if len(selected) > 500:
         raise ValueError("Select at most 500 sessions per operation")
+    dsn = postgres_dsn(path)
+    if dsn:
+        from postgres_store import delete_sessions as delete_postgres
+        return delete_postgres(dsn, selected)
     destination = path if path is not None else database_path()
     if not destination.exists():
         return {"sessions": 0, "events": 0}
@@ -78,6 +123,10 @@ def delete_sessions(session_ids: list[str], path: Path | None = None) -> dict:
 
 
 def is_session_deleted(session_id: str, path: Path | None = None) -> bool:
+    dsn = postgres_dsn(path)
+    if dsn:
+        from postgres_store import is_session_deleted as deleted_postgres
+        return deleted_postgres(dsn, session_id)
     destination = path if path is not None else database_path()
     if not destination.exists():
         return False
@@ -89,6 +138,10 @@ def is_session_deleted(session_id: str, path: Path | None = None) -> bool:
 
 def read_events(path: Path | None = None) -> list[dict]:
     """Read-only researcher export; never exposed to unauthenticated sessions."""
+    dsn = postgres_dsn(path)
+    if dsn:
+        from postgres_store import read_events as read_postgres
+        return read_postgres(dsn)
     destination = path if path is not None else database_path()
     if not destination.exists():
         return []
