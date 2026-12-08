@@ -212,7 +212,7 @@ def public_history(events):
     detail_fields = {"method", "text", "length", "username", "page", "response",
                      "confidence", "confidence_response_time_ms", "confidence_scale_version",
                      "response_time_ms", "displayed_client_ts", "threshold", "visibility_basis", "visible_height_px",
-                     "tracking_version", "exposure_id", "exposure_index", "started_client_ts", "duration_ms", "closed", "reason", "action_id"}
+                     "impression_version", "visible_duration_ms", "tracking_version", "exposure_id", "exposure_index", "started_client_ts", "duration_ms", "closed", "reason", "action_id"}
     rows = []
     for event in events:
         row = {key: event[key] for key in ("event_id", "event_type", "post_id", "client_ts", "elapsed_ms", "trial_id") if key in event}
