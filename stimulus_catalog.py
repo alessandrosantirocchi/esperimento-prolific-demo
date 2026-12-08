@@ -158,6 +158,34 @@ def load_catalog(base: Path) -> Catalog:
     return Catalog(base, records, fingerprint, report)
 
 
+def load_catalog_cached(base: Path) -> Catalog:
+    """Reuse a validated manifest while its files are unchanged.
+
+    Check file metadata on every call so deployments and changed stimuli still
+    invalidate the cached catalog. Returned catalog is treated as read-only.
+    """
+    base = base.resolve()
+    manifest = base / "stimuli.csv"
+    paths = [manifest] + sorted(
+        p for p in (base / "images").rglob("*")
+        if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
+    )
+    stamps = []
+    for path in paths:
+        try:
+            stamp = path.stat()
+            stamps.append((str(path), stamp.st_mtime_ns, stamp.st_ctime_ns,
+                           stamp.st_size, stamp.st_ino))
+        except FileNotFoundError:
+            stamps.append((str(path), None))
+    return _validated_catalog(str(base), tuple(stamps), PROTOCOL_VERSION)
+
+
+@lru_cache(maxsize=4)
+def _validated_catalog(base, stamps, protocol_version):
+    return load_catalog(Path(base))
+
+
 def select_sets(catalog: Catalog, rng=None):
     rng = rng or random.SystemRandom()
     shortages = _pool_shortages(catalog.records)
