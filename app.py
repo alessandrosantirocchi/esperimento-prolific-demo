@@ -22,8 +22,9 @@ from research_dashboard import render_dashboard
 from experiment_protocol import PROTOCOL_VERSION
 from participant_data import GENDER_OPTIONS, EDUCATION_OPTIONS, validate_demographics
 from feed_metrics import TRACKING_VERSION, FEED_METRIC_COLUMNS, feed_metrics_rows, valid_view_details
-from stimulus_catalog import (load_catalog_cached, select_sets, CatalogError, METADATA_FIELDS,
+from stimulus_catalog import (load_catalog, select_sets, CatalogError, METADATA_FIELDS,
                               display_post, public_history)
+import stimulus_catalog
 
 BASE = Path(__file__).resolve().parent
 FEED_INTERFACE_VERSION = "clean-feed-v3-sustained-impression"
@@ -473,7 +474,7 @@ participant_details = st.session_state.get("participant_demographics", {})
 
 try:
     with st.spinner("Aggiornamento del feed…"):
-        catalog = load_catalog_cached(BASE)
+        catalog = getattr(stimulus_catalog, "load_catalog_cached", load_catalog)(BASE)
         if "stimulus_selection" not in st.session_state:
             if st.session_state.get("recording_initialized", False):
                 st.error("Gli stimoli sono cambiati. Ricarica la pagina per iniziare una nuova sessione.")
@@ -485,9 +486,13 @@ try:
             st.stop()
         include_new = st.session_state.get("experiment_phase", "feed") == "recognition"
         selection = st.session_state.stimulus_selection
-        study_key = (catalog.fingerprint, tuple(selection["feed"]), tuple(selection["new"]), include_new)
+        study_key = (str(catalog.base), catalog.fingerprint, tuple(selection["feed"]), tuple(selection["new"]), include_new)
         if st.session_state.get("prepared_study_key") != study_key:
-            st.session_state.prepared_study = load_stimuli(catalog, selection, include_new_images=include_new)
+            if include_new and st.session_state.get("prepared_memory_key") == study_key:
+                st.session_state.prepared_study = st.session_state.pop("prepared_memory")
+                st.session_state.pop("prepared_memory_key", None)
+            else:
+                st.session_state.prepared_study = load_stimuli(catalog, selection, include_new_images=include_new)
             st.session_state.prepared_study_key = study_key
         study = st.session_state.prepared_study
 except (CatalogError, OSError, ValueError, KeyError):
@@ -530,7 +535,10 @@ if phase == "recognition_intro":
         # cold server never leaves the participant waiting at the end of the feed.
         try:
             with st.spinner("Aggiornamento del feed…"):
-                load_stimuli(catalog, st.session_state.stimulus_selection, include_new_images=True)
+                memory_key = (*study_key[:-1], True)
+                if st.session_state.get("prepared_memory_key") != memory_key:
+                    st.session_state.prepared_memory = load_stimuli(catalog, selection, include_new_images=True)
+                    st.session_state.prepared_memory_key = memory_key
         except (OSError, ValueError, KeyError):
             st.error("Non è stato possibile aggiornare il feed. Riprova senza chiudere la pagina.")
             if st.button("Riprova aggiornamento"):
@@ -627,6 +635,8 @@ def persist_component_events(new_events, *, rerun_after_save=True):
                 continue
             if not isinstance(event.get("details"), dict):
                 continue
+            # Never mutate the browser component state while validating a response.
+            event["details"] = dict(event["details"])
             rt = event["details"].get("response_time_ms")
             if type(rt) not in {float, int} or not math.isfinite(rt) or rt < 0:
                 continue
@@ -648,7 +658,7 @@ def persist_component_events(new_events, *, rerun_after_save=True):
             except ValueError:
                 continue
             event["details"] = {**event.get("details", {}), **score,
-                                "recognition_delivery_version": "single-rerun-v1"}
+                                "recognition_delivery_version": ("render-then-save-v1" if rerun_after_save else "single-rerun-v1")}
             batch_answered_ids.add(event["post_id"])
         elif event.get("event_type") == "recognition_response":
             continue
@@ -670,7 +680,7 @@ def persist_component_events(new_events, *, rerun_after_save=True):
                                    "details": {"recognition_plan": st.session_state.recognition_plan,
                                                "catalog_fingerprint": catalog.fingerprint,
                                                "protocol_version": PROTOCOL_VERSION}})
-        if phase == "recognition" and len(batch_answered_ids) == len(st.session_state.recognition_plan):
+        if phase == "recognition" and pending_events and len(batch_answered_ids) == len(st.session_state.recognition_plan):
             pending_events.append({"event_id": "recognition_completed", "event_type": "recognition_completed",
                                    "session_id": st.session_state.recording_session_id,
                                    "participant_id": participant_id, "phase": "recognition",
