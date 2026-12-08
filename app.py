@@ -26,7 +26,7 @@ from stimulus_catalog import (load_catalog_cached, select_sets, CatalogError, ME
                               display_post, public_history)
 
 BASE = Path(__file__).resolve().parent
-FEED_INTERFACE_VERSION = "clean-feed-v2"
+FEED_INTERFACE_VERSION = "clean-feed-v3-sustained-impression"
 CONFIDENCE_SCALE_VERSION = 1
 st.set_page_config(
     page_title="Social Feed | Faces in the Digital Age",
@@ -63,6 +63,15 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def valid_impression_details(details):
+    return (isinstance(details, dict)
+            and details.get("impression_version") == 2
+            and type(details.get("visible_duration_ms")) is int
+            and details["visible_duration_ms"] >= 750
+            and details.get("threshold") == 0.6
+            and details.get("visibility_basis") == "image_or_viewport")
 
 
 def load_stimuli(catalog, selection, include_new_images=False) -> dict:
@@ -228,7 +237,7 @@ if not st.session_state.get("intro_consent_accepted", False):
         st.markdown(
             '<div class="intro-next"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
             '<path d="M4 12h16m-6-6 6 6-6 6"/></svg>'
-            '<p>Esplora il feed fino in fondo e poi premi <strong>Continua</strong>.</p></div>',
+            '<p>Esplora il feed fino in fondo. Se alcuni volti sono passati troppo velocemente, rivedili prima di premere <strong>Continua</strong>.</p></div>',
             unsafe_allow_html=True,
         )
         st.caption(
@@ -549,7 +558,7 @@ if phase == "recognition_intro":
 
 answered_ids = {e["post_id"] for e in st.session_state.feed_events if e.get("event_type") == "recognition_response"}
 remaining_trials = [t for t in st.session_state.recognition_plan if t["post_id"] not in answered_ids]
-seen_posts = {e.get("post_id") for e in st.session_state.feed_events if e.get("event_type") == "post_impression" and e.get("phase", "feed") == "feed"}
+seen_posts = {e.get("post_id") for e in st.session_state.feed_events if e.get("event_type") == "post_impression" and e.get("phase", "feed") == "feed" and valid_impression_details(e.get("details"))}
 missing_post_ids = [post_id for post_id in st.session_state.feed_post_order if post_id not in seen_posts]
 phase1_ready = not missing_post_ids
 def persist_component_events(new_events, *, rerun_after_save=True):
@@ -602,7 +611,8 @@ def persist_component_events(new_events, *, rerun_after_save=True):
             else:
                 continue
         if phase == "feed" and event.get("event_type") == "post_impression":
-            if event.get("post_id") not in posts_by_id or event["post_id"] in batch_seen_posts:
+            if (event.get("post_id") not in posts_by_id or event["post_id"] in batch_seen_posts
+                    or not valid_impression_details(event.get("details"))):
                 continue
             batch_seen_posts.add(event["post_id"])
         if event.get("event_type") == "begin_recognition":
