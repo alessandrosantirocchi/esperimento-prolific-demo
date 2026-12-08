@@ -1,7 +1,7 @@
 """Social Feed: Instagram-inspired research-feed prototype for Streamlit.
 
 Customize the visual layout in styles.css, interactions in feed.js,
-and the stimulus catalog in stimuli.csv and images/. Events are stored in SQLite.
+and the stimulus catalog in stimuli.csv and images/. Events are stored in the configured event database.
 """
 
 from __future__ import annotations
@@ -782,7 +782,7 @@ except (sqlite3.Error, OSError):
 # Open ?preview=1 to inspect the research log without displaying it to participants.
 if str(st.query_params.get("preview", "0")) == "1":
     with st.expander("🔬 Pannello ricercatore — anteprima e log", expanded=True):
-        st.caption("Gli eventi sono salvati nel database locale del server. Per conservarli dopo la ricreazione del server serve un disco persistente o un database esterno.")
+        st.caption("Gli eventi vengono salvati nel database configurato per lo studio.")
         st.write(f"Partecipante: {participant_id} · Eventi: {len(st.session_state.feed_events)}")
         st.dataframe(st.session_state.feed_events, use_container_width=True, hide_index=True)
         st.download_button(
