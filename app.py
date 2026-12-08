@@ -22,7 +22,7 @@ from research_dashboard import render_dashboard
 from experiment_protocol import PROTOCOL_VERSION
 from participant_data import GENDER_OPTIONS, EDUCATION_OPTIONS, validate_demographics
 from feed_metrics import TRACKING_VERSION, FEED_METRIC_COLUMNS, feed_metrics_rows, valid_view_details
-from stimulus_catalog import (load_catalog, select_sets, CatalogError, METADATA_FIELDS,
+from stimulus_catalog import (load_catalog_cached, select_sets, CatalogError, METADATA_FIELDS,
                               display_post, public_history)
 
 BASE = Path(__file__).resolve().parent
@@ -464,7 +464,7 @@ participant_details = st.session_state.get("participant_demographics", {})
 
 try:
     with st.spinner("Aggiornamento del feed…"):
-        catalog = load_catalog(BASE)
+        catalog = load_catalog_cached(BASE)
         if "stimulus_selection" not in st.session_state:
             if st.session_state.get("recording_initialized", False):
                 st.error("Gli stimoli sono cambiati. Ricarica la pagina per iniziare una nuova sessione.")
@@ -804,7 +804,7 @@ if phase == "feed":
 # The feed retains its original render-then-save path. Recognition normally
 # consumes the current component state before rendering; fall back to the
 # component result if Streamlit has not exposed it in session state yet.
-if not recognition_state_available:
+if not recognition_state_available or (response.events or []) != state_events:
     persist_component_events(response.events or [])
 
 # Open ?preview=1 to inspect the research log without displaying it to participants.
