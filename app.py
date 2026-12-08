@@ -474,8 +474,13 @@ try:
                 or st.session_state.stimulus_selection["fingerprint"] != catalog.fingerprint):
             st.error("La configurazione dello studio è cambiata. Ricarica la pagina per iniziare una nuova sessione.")
             st.stop()
-        study = load_stimuli(catalog, st.session_state.stimulus_selection,
-                             include_new_images=st.session_state.get("experiment_phase", "feed") == "recognition")
+        include_new = st.session_state.get("experiment_phase", "feed") == "recognition"
+        selection = st.session_state.stimulus_selection
+        study_key = (catalog.fingerprint, tuple(selection["feed"]), tuple(selection["new"]), include_new)
+        if st.session_state.get("prepared_study_key") != study_key:
+            st.session_state.prepared_study = load_stimuli(catalog, selection, include_new_images=include_new)
+            st.session_state.prepared_study_key = study_key
+        study = st.session_state.prepared_study
 except (CatalogError, OSError, ValueError, KeyError):
     st.error("Non è stato possibile preparare le fotografie. Il ricercatore deve verificare la configurazione degli stimoli.")
     st.stop()
@@ -544,6 +549,177 @@ if phase == "recognition_intro":
 
 answered_ids = {e["post_id"] for e in st.session_state.feed_events if e.get("event_type") == "recognition_response"}
 remaining_trials = [t for t in st.session_state.recognition_plan if t["post_id"] not in answered_ids]
+seen_posts = {e.get("post_id") for e in st.session_state.feed_events if e.get("event_type") == "post_impression" and e.get("phase", "feed") == "feed"}
+missing_post_ids = [post_id for post_id in st.session_state.feed_post_order if post_id not in seen_posts]
+phase1_ready = not missing_post_ids
+def persist_component_events(new_events, *, rerun_after_save=True):
+    # Acknowledge events only after the durable database transaction commits.
+    pending_events = []
+    pending_ids = set()
+    batch_answered_ids = set(answered_ids)
+    batch_seen_posts = set(seen_posts)
+    transition_requested = False
+    for event in new_events:
+        if not isinstance(event, dict):
+            continue
+        event_id = str(event.get("event_id", ""))
+        if not event_id or event_id in st.session_state.seen_event_ids or event_id in pending_ids:
+            continue
+        pending_ids.add(event_id)
+        event = dict(event)
+        event["phase"] = phase
+        if str(event.get("event_type", "")).startswith("feed_"):
+            if phase != "feed":
+                continue
+            details = event.get("details", {})
+            if event.get("event_type") == "feed_view":
+                if event.get("post_id") not in posts_by_id or not valid_view_details(details):
+                    continue
+            elif event.get("event_type") in {"feed_tracking_started", "feed_tracking_finalized"}:
+                if not isinstance(details, dict) or details.get("tracking_version") != TRACKING_VERSION:
+                    continue
+            elif event.get("event_type") == "feed_scroll":
+                if not isinstance(details, dict) or details.get("tracking_version") != TRACKING_VERSION:
+                    continue
+                fields = ("distance_px", "active_ms", "reversals", "sample_count")
+                if any(type(details.get(k)) is not int or not 0 <= details[k] <= 1000000000 for k in fields):
+                    continue
+                speed = details.get("speed_px_per_s")
+                if type(speed) not in {int,float} or not math.isfinite(speed) or not 0 <= speed <= 100000:
+                    continue
+            elif event.get("event_type") == "feed_device":
+                if not isinstance(details, dict) or details.get("tracking_version") != TRACKING_VERSION:
+                    continue
+                if details.get("device_class") not in {"mobile", "desktop"}:
+                    continue
+                if any(type(details.get(k)) is not int or not 1 <= details[k] <= 20000
+                       for k in ("viewport_width_px", "viewport_height_px")):
+                    continue
+                if type(details.get("pixel_ratio")) not in {int, float} or not 0 < details["pixel_ratio"] <= 20:
+                    continue
+                if type(details.get("touch_capable")) is not bool:
+                    continue
+            else:
+                continue
+        if phase == "feed" and event.get("event_type") == "post_impression":
+            if event.get("post_id") not in posts_by_id or event["post_id"] in batch_seen_posts:
+                continue
+            batch_seen_posts.add(event["post_id"])
+        if event.get("event_type") == "begin_recognition":
+            if phase != "feed" or not phase1_ready:
+                continue
+            transition_requested = True
+        if phase == "recognition":
+            if event.get("event_type") != "recognition_response":
+                continue
+            trial = remaining_trials[0]
+            if event.get("post_id") != trial["trial_id"] or trial["post_id"] in batch_answered_ids:
+                continue
+            if not isinstance(event.get("details"), dict):
+                continue
+            rt = event["details"].get("response_time_ms")
+            if type(rt) not in {float, int} or not math.isfinite(rt) or rt < 0:
+                continue
+            if confidence_required:
+                confidence = event["details"].get("confidence")
+                confidence_rt = event["details"].get("confidence_response_time_ms")
+                if (type(confidence) is not int or not 1 <= confidence <= 5
+                        or type(confidence_rt) not in {float, int}
+                        or not math.isfinite(confidence_rt) or confidence_rt < 0):
+                    continue
+                event["details"]["confidence_scale_version"] = CONFIDENCE_SCALE_VERSION
+            else:
+                for field in ("confidence", "confidence_response_time_ms", "confidence_scale_version"):
+                    event["details"].pop(field, None)
+            event["trial_id"] = trial["trial_id"]
+            event["post_id"] = trial["post_id"]
+            try:
+                score = score_response(st.session_state.recognition_plan, event["post_id"], event.get("details", {}).get("response"))
+            except ValueError:
+                continue
+            event["details"] = {**event.get("details", {}), **score,
+                                "recognition_delivery_version": "single-rerun-v1"}
+            batch_answered_ids.add(event["post_id"])
+        elif event.get("event_type") == "recognition_response":
+            continue
+        event["session_id"] = st.session_state.recording_session_id
+        event["participant_id"] = participant_id
+        post = all_posts_by_id.get(event.get("post_id"))
+        for field in METADATA_FIELDS:
+            event[field] = post.get(field, "") if post else ""
+        event["feed_position"] = st.session_state.feed_post_order.index(event["post_id"]) + 1 if event.get("post_id") in posts_by_id else ""
+        event["server_received_ts"] = datetime.now(timezone.utc).isoformat()
+        pending_events.append(event)
+
+    try:
+        if not st.session_state.get("recognition_plan_recorded", False):
+            pending_events.append({"event_id": "recognition_plan_assigned", "event_type": "recognition_plan_assigned",
+                                   "session_id": st.session_state.recording_session_id,
+                                   "participant_id": participant_id,
+                                   "server_received_ts": datetime.now(timezone.utc).isoformat(),
+                                   "details": {"recognition_plan": st.session_state.recognition_plan,
+                                               "catalog_fingerprint": catalog.fingerprint,
+                                               "protocol_version": PROTOCOL_VERSION}})
+        if phase == "recognition" and len(batch_answered_ids) == len(st.session_state.recognition_plan):
+            pending_events.append({"event_id": "recognition_completed", "event_type": "recognition_completed",
+                                   "session_id": st.session_state.recording_session_id,
+                                   "participant_id": participant_id, "phase": "recognition",
+                                   "server_received_ts": datetime.now(timezone.utc).isoformat()})
+        # Include consent and presentation order once, in the same durable batch.
+        if not st.session_state.get("recording_initialized", False):
+            pending_events.insert(0, {
+                "event_id": "session_started", "event_type": "session_started",
+                "session_id": st.session_state.recording_session_id,
+                "participant_id": participant_id,
+                "server_received_ts": datetime.now(timezone.utc).isoformat(),
+                "details": {"consent_accepted_at": st.session_state.intro_consent_accepted_at,
+                            "consent_version": st.session_state.get("intro_consent_version", "legacy"),
+                            "privacy_notice_acknowledged": st.session_state.get("intro_privacy_acknowledged", False),
+                            "post_order": st.session_state.feed_post_order,
+                            "recognition_plan": st.session_state.recognition_plan,
+                            "catalog_fingerprint": catalog.fingerprint,
+                            "protocol_version": PROTOCOL_VERSION,
+                            "feed_tracking_version": TRACKING_VERSION,
+                            "feed_interface_version": FEED_INTERFACE_VERSION,
+                            "stimuli": [{field: p[field] for field in ("id", "image", "sha256") + METADATA_FIELDS}
+                                        for p in study["posts"] + study["recognition_new_posts"]]},
+            })
+        if pending_events:
+            for event in pending_events:
+                event.update(participant_details)
+            save_events(st.session_state.recording_session_id, pending_events)
+            st.session_state.feed_events.extend(pending_events)
+            st.session_state.seen_event_ids.update(e["event_id"] for e in pending_events)
+            st.session_state.recording_initialized = True
+            st.session_state.recognition_plan_recorded = True
+            if transition_requested:
+                st.session_state.experiment_phase = "recognition_intro"
+                st.rerun()
+            if rerun_after_save:
+                st.rerun()
+    except SessionDeletedError:
+        st.session_state.recording_deleted = True
+        st.rerun()
+    except (sqlite3.Error, OSError):
+        st.error("Non è stato possibile salvare le interazioni. Lascia aperta questa pagina e riprova.")
+        if st.button("Riprova il salvataggio"):
+            st.rerun()
+
+recognition_state_available = False
+if phase == "recognition" and remaining_trials:
+    # Components v2 exposes its latest persistent state under its mount key
+    # before the component is mounted during this rerun.
+    component_state = st.session_state.get("instalab_main_feed")
+    state_events = (component_state.get("events") if isinstance(component_state, dict)
+                    else getattr(component_state, "events", None))
+    if isinstance(state_events, list):
+        recognition_state_available = True
+        persist_component_events(state_events, rerun_after_save=False)
+        answered_ids = {e["post_id"] for e in st.session_state.feed_events
+                        if e.get("event_type") == "recognition_response"}
+        remaining_trials = [t for t in st.session_state.recognition_plan
+                            if t["post_id"] not in answered_ids]
+
 if phase == "recognition" and not remaining_trials:
     with st.container(key="recognition_info"):
         st.title("Prova completata")
@@ -555,9 +731,6 @@ if phase == "recognition" and not remaining_trials:
                                "feed_metrics.csv", "text/csv")
     st.stop()
 
-seen_posts = {e.get("post_id") for e in st.session_state.feed_events if e.get("event_type") == "post_impression" and e.get("phase", "feed") == "feed"}
-missing_post_ids = [post_id for post_id in st.session_state.feed_post_order if post_id not in seen_posts]
-phase1_ready = not missing_post_ids
 visible_posts = ordered_posts if phase == "feed" else [all_posts_by_id[remaining_trials[0]["post_id"]]]
 # Recognition receives only display data, never the answer key or old/new labels.
 if phase == "recognition":
@@ -628,156 +801,11 @@ if phase == "feed":
         except (OSError, ValueError):
             pass  # Foreground validation/preparation will report any asset issue.
 
-# Acknowledge events in session state only after the database transaction commits.
-new_events = response.events or []
-pending_events = []
-pending_ids = set()
-batch_answered_ids = set(answered_ids)
-batch_seen_posts = set(seen_posts)
-transition_requested = False
-for event in new_events:
-    if not isinstance(event, dict):
-        continue
-    event_id = str(event.get("event_id", ""))
-    if not event_id or event_id in st.session_state.seen_event_ids or event_id in pending_ids:
-        continue
-    pending_ids.add(event_id)
-    event = dict(event)
-    event["phase"] = phase
-    if str(event.get("event_type", "")).startswith("feed_"):
-        if phase != "feed":
-            continue
-        details = event.get("details", {})
-        if event.get("event_type") == "feed_view":
-            if event.get("post_id") not in posts_by_id or not valid_view_details(details):
-                continue
-        elif event.get("event_type") in {"feed_tracking_started", "feed_tracking_finalized"}:
-            if not isinstance(details, dict) or details.get("tracking_version") != TRACKING_VERSION:
-                continue
-        elif event.get("event_type") == "feed_scroll":
-            if not isinstance(details, dict) or details.get("tracking_version") != TRACKING_VERSION:
-                continue
-            fields = ("distance_px", "active_ms", "reversals", "sample_count")
-            if any(type(details.get(k)) is not int or not 0 <= details[k] <= 1000000000 for k in fields):
-                continue
-            speed = details.get("speed_px_per_s")
-            if type(speed) not in {int,float} or not math.isfinite(speed) or not 0 <= speed <= 100000:
-                continue
-        elif event.get("event_type") == "feed_device":
-            if not isinstance(details, dict) or details.get("tracking_version") != TRACKING_VERSION:
-                continue
-            if details.get("device_class") not in {"mobile", "desktop"}:
-                continue
-            if any(type(details.get(k)) is not int or not 1 <= details[k] <= 20000
-                   for k in ("viewport_width_px", "viewport_height_px")):
-                continue
-            if type(details.get("pixel_ratio")) not in {int, float} or not 0 < details["pixel_ratio"] <= 20:
-                continue
-            if type(details.get("touch_capable")) is not bool:
-                continue
-        else:
-            continue
-    if phase == "feed" and event.get("event_type") == "post_impression":
-        if event.get("post_id") not in posts_by_id or event["post_id"] in batch_seen_posts:
-            continue
-        batch_seen_posts.add(event["post_id"])
-    if event.get("event_type") == "begin_recognition":
-        if phase != "feed" or not phase1_ready:
-            continue
-        transition_requested = True
-    if phase == "recognition":
-        if event.get("event_type") != "recognition_response":
-            continue
-        trial = remaining_trials[0]
-        if event.get("post_id") != trial["trial_id"] or trial["post_id"] in batch_answered_ids:
-            continue
-        if not isinstance(event.get("details"), dict):
-            continue
-        rt = event["details"].get("response_time_ms")
-        if type(rt) not in {float, int} or not math.isfinite(rt) or rt < 0:
-            continue
-        if confidence_required:
-            confidence = event["details"].get("confidence")
-            confidence_rt = event["details"].get("confidence_response_time_ms")
-            if (type(confidence) is not int or not 1 <= confidence <= 5
-                    or type(confidence_rt) not in {float, int}
-                    or not math.isfinite(confidence_rt) or confidence_rt < 0):
-                continue
-            event["details"]["confidence_scale_version"] = CONFIDENCE_SCALE_VERSION
-        else:
-            for field in ("confidence", "confidence_response_time_ms", "confidence_scale_version"):
-                event["details"].pop(field, None)
-        event["trial_id"] = trial["trial_id"]
-        event["post_id"] = trial["post_id"]
-        try:
-            score = score_response(st.session_state.recognition_plan, event["post_id"], event.get("details", {}).get("response"))
-        except ValueError:
-            continue
-        event["details"] = {**event.get("details", {}), **score}
-        batch_answered_ids.add(event["post_id"])
-    elif event.get("event_type") == "recognition_response":
-        continue
-    event["session_id"] = st.session_state.recording_session_id
-    event["participant_id"] = participant_id
-    post = all_posts_by_id.get(event.get("post_id"))
-    for field in METADATA_FIELDS:
-        event[field] = post.get(field, "") if post else ""
-    event["feed_position"] = st.session_state.feed_post_order.index(event["post_id"]) + 1 if event.get("post_id") in posts_by_id else ""
-    event["server_received_ts"] = datetime.now(timezone.utc).isoformat()
-    pending_events.append(event)
-
-try:
-    if not st.session_state.get("recognition_plan_recorded", False):
-        pending_events.append({"event_id": "recognition_plan_assigned", "event_type": "recognition_plan_assigned",
-                               "session_id": st.session_state.recording_session_id,
-                               "participant_id": participant_id,
-                               "server_received_ts": datetime.now(timezone.utc).isoformat(),
-                               "details": {"recognition_plan": st.session_state.recognition_plan,
-                                           "catalog_fingerprint": catalog.fingerprint,
-                                           "protocol_version": PROTOCOL_VERSION}})
-    if phase == "recognition" and len(batch_answered_ids) == len(st.session_state.recognition_plan):
-        pending_events.append({"event_id": "recognition_completed", "event_type": "recognition_completed",
-                               "session_id": st.session_state.recording_session_id,
-                               "participant_id": participant_id, "phase": "recognition",
-                               "server_received_ts": datetime.now(timezone.utc).isoformat()})
-    # Include consent and presentation order once, in the same durable batch.
-    if not st.session_state.get("recording_initialized", False):
-        pending_events.insert(0, {
-            "event_id": "session_started", "event_type": "session_started",
-            "session_id": st.session_state.recording_session_id,
-            "participant_id": participant_id,
-            "server_received_ts": datetime.now(timezone.utc).isoformat(),
-            "details": {"consent_accepted_at": st.session_state.intro_consent_accepted_at,
-                        "consent_version": st.session_state.get("intro_consent_version", "legacy"),
-                        "privacy_notice_acknowledged": st.session_state.get("intro_privacy_acknowledged", False),
-                        "post_order": st.session_state.feed_post_order,
-                        "recognition_plan": st.session_state.recognition_plan,
-                        "catalog_fingerprint": catalog.fingerprint,
-                        "protocol_version": PROTOCOL_VERSION,
-                        "feed_tracking_version": TRACKING_VERSION,
-                        "feed_interface_version": FEED_INTERFACE_VERSION,
-                        "stimuli": [{field: p[field] for field in ("id", "image", "sha256") + METADATA_FIELDS}
-                                    for p in study["posts"] + study["recognition_new_posts"]]},
-        })
-    if pending_events:
-        for event in pending_events:
-            event.update(participant_details)
-        save_events(st.session_state.recording_session_id, pending_events)
-        st.session_state.feed_events.extend(pending_events)
-        st.session_state.seen_event_ids.update(e["event_id"] for e in pending_events)
-        st.session_state.recording_initialized = True
-        st.session_state.recognition_plan_recorded = True
-        if transition_requested:
-            st.session_state.experiment_phase = "recognition_intro"
-            st.rerun()
-        st.rerun()
-except SessionDeletedError:
-    st.session_state.recording_deleted = True
-    st.rerun()
-except (sqlite3.Error, OSError):
-    st.error("Non è stato possibile salvare le interazioni. Lascia aperta questa pagina e riprova.")
-    if st.button("Riprova il salvataggio"):
-        st.rerun()
+# The feed retains its original render-then-save path. Recognition normally
+# consumes the current component state before rendering; fall back to the
+# component result if Streamlit has not exposed it in session state yet.
+if not recognition_state_available:
+    persist_component_events(response.events or [])
 
 # Open ?preview=1 to inspect the research log without displaying it to participants.
 if str(st.query_params.get("preview", "0")) == "1":
