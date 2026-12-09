@@ -28,7 +28,7 @@ class ImpressionTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node unavailable")
     def test_frontend_module_syntax(self):
-        source = (BASE / "feed_tracking.js").read_text() + "\\n" + (BASE / "feed.js").read_text()
+        source = (BASE / "feed_tracking.js").read_text() + "\n" + (BASE / "feed.js").read_text()
         subprocess.run(["node", "--input-type=module", "--check"], input=source, text=True, check=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node unavailable")
