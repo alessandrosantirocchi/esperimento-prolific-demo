@@ -40,6 +40,17 @@ if str(st.query_params.get("researcher", "0")) == "1":
     render_dashboard()
     st.stop()
 
+def phase_visibility_css(phase):
+    # Hide obsolete memory containers from the very first frontend delta of
+    # every rerun. Streamlit can retain stale DOM while a new view is loading.
+    rules = []
+    if phase != "recognition_intro":
+        rules.append(".st-key-recognition_info {display:none!important;visibility:hidden!important;}")
+    if phase != "recognition":
+        rules.append(".st-key-recognition_complete {display:none!important;visibility:hidden!important;}")
+    return "<style>" + "\n".join(rules) + "</style>"
+
+
 # Remove Streamlit visual chrome so the simulation fills the entire viewport.
 st.markdown(
     """
@@ -53,15 +64,19 @@ st.markdown(
       div[data-testid="stElementContainer"] { margin: 0 !important; }
       /* Impression events trigger reruns; keep the stimulus at full opacity. */
       .st-key-instalab_main_feed { opacity: 1 !important; transition: none !important; }
-      .st-key-recognition_info {max-width:700px;margin:48px auto;padding:24px;color:#202027;}
-      .st-key-recognition_info h1, .st-key-recognition_info p {color:#202027;}
+      .st-key-recognition_info, .st-key-recognition_complete {max-width:700px;margin:48px auto;padding:24px;color:#202027;}
+      .st-key-recognition_info h1, .st-key-recognition_info p,
+      .st-key-recognition_complete h1, .st-key-recognition_complete p {color:#202027;}
       [data-testid="stSpinner"] {position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);
         z-index:10000;width:max-content;max-width:calc(100vw - 32px);padding:16px 20px;
         border:1px solid #e4e6ec;border-radius:14px;background:#fff;color:#202027;
         box-shadow:0 8px 32px #20202718;}
       [data-testid="stSpinner"] p {color:#202027;}
     </style>
-    """,
+    """ + phase_visibility_css(st.session_state.get("experiment_phase", "feed")
+                                 if st.session_state.get("intro_consent_accepted", False)
+                                 and not st.session_state.get("recording_deleted", False)
+                                 else "feed"),
     unsafe_allow_html=True,
 )
 
@@ -750,7 +765,7 @@ if phase == "recognition" and remaining_trials:
                             if t["post_id"] not in answered_ids]
 
 if phase == "recognition" and not remaining_trials:
-    with st.container(key="recognition_info"):
+    with st.container(key="recognition_complete"):
         st.title("Prova completata")
         st.write("Grazie per la partecipazione. Tutte le risposte sono state salvate sul server.")
         if str(st.query_params.get("preview", "0")) == "1":
