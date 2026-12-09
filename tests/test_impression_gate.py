@@ -16,14 +16,20 @@ class ImpressionTests(unittest.TestCase):
         context = {}
         exec(compile(ast.Module(body=[fn], type_ignores=[]), "<gate>", "exec"), context)
         check = context["valid_impression_details"]
-        valid = dict(impression_version=2, visible_duration_ms=750, threshold=0.6,
+        valid = dict(impression_version=3, visible_duration_ms=300, threshold=0.6,
                      visibility_basis="image_or_viewport")
         self.assertTrue(check(valid))
-        self.assertFalse(check(dict(valid, visible_duration_ms=749)))
+        self.assertFalse(check(dict(valid, visible_duration_ms=299)))
         self.assertFalse(check(dict(valid, visible_duration_ms=True)))
         self.assertFalse(check(dict(valid, impression_version=1)))
+        self.assertFalse(check(dict(valid, impression_version=2, visible_duration_ms=750)))
         self.assertFalse(check({"threshold": 0.6}))
         self.assertFalse(check(None))
+
+    @unittest.skipUnless(shutil.which("node"), "Node unavailable")
+    def test_frontend_module_syntax(self):
+        source = (BASE / "feed_tracking.js").read_text() + "\n" + (BASE / "feed.js").read_text()
+        subprocess.run(["node", "--input-type=module", "--check"], input=source, text=True, check=True)
 
     @unittest.skipUnless(shutil.which("node"), "Node unavailable")
     def test_browser_consecutive_exposure(self):
@@ -36,14 +42,14 @@ vm.runInNewContext(code + `
   assert(!qualifiesFeedImpression({...b,height:359}));
   assert(!qualifiesFeedImpression(null));
   let p;
-  for(let t=0;t<=700;t+=100)p=feedImpressionCandidate(p,t);
+  for(let t=0;t<=200;t+=100)p=feedImpressionCandidate(p,t);
   assert(p.last-p.start<FEED_IMPRESSION_MIN_MS);
-  p=feedImpressionCandidate(p,800);
+  p=feedImpressionCandidate(p,300);
   assert(p.last-p.start>=FEED_IMPRESSION_MIN_MS);
-  p=feedImpressionCandidate(p,1200);
-  assert(p.start===1200);
-  p=feedImpressionCandidate(undefined,1300);
-  assert(p.start===1300);
+  p=feedImpressionCandidate(p,700);
+  assert(p.start===700);
+  p=feedImpressionCandidate(undefined,800);
+  assert(p.start===800);
 `, {assert});
 """
         subprocess.run(["node", "-e", script, str(BASE / "feed_tracking.js")], check=True)

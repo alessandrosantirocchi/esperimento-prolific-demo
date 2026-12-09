@@ -27,7 +27,7 @@ from stimulus_catalog import (load_catalog, select_sets, CatalogError, METADATA_
 import stimulus_catalog
 
 BASE = Path(__file__).resolve().parent
-FEED_INTERFACE_VERSION = "clean-feed-v3-sustained-impression"
+FEED_INTERFACE_VERSION = "clean-feed-v4-300ms-progress"
 CONFIDENCE_SCALE_VERSION = 1
 st.set_page_config(
     page_title="Social Feed | Faces in the Digital Age",
@@ -68,9 +68,9 @@ st.markdown(
 
 def valid_impression_details(details):
     return (isinstance(details, dict)
-            and details.get("impression_version") == 2
+            and details.get("impression_version") == 3
             and type(details.get("visible_duration_ms")) is int
-            and details["visible_duration_ms"] >= 750
+            and details["visible_duration_ms"] >= 300
             and details.get("threshold") == 0.6
             and details.get("visibility_basis") == "image_or_viewport")
 
@@ -461,7 +461,7 @@ if not st.session_state.get("feed_instructions_completed", False) and not st.ses
               </div>
               <div class="feed-guide-step" role="listitem">
                 <span class="feed-guide-icon"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span>
-                <div><h2>Quando hai finito</h2><p>Esplora il feed fino in fondo e poi premi <strong>Continua</strong>.</p></div>
+                <div><h2>Quando hai finito</h2><p>Esplora il feed al tuo ritmo. Il contatore indica i post già visualizzati; se ne manca qualcuno puoi ritrovarlo con il pulsante dedicato. Alla fine premi <strong>Continua</strong>.</p></div>
               </div>
             </div>
         """, unsafe_allow_html=True)
@@ -516,6 +516,13 @@ if "experiment_phase" not in st.session_state:
     st.session_state.experiment_phase = "feed"
 
 phase = st.session_state.experiment_phase
+# Do not change the exposure rule halfway through an already-started feed.
+if phase == "feed":
+    original_start = next((e for e in st.session_state.feed_events
+                           if e.get("event_type") == "session_started"), None)
+    if original_start and original_start.get("details", {}).get("feed_interface_version") != FEED_INTERFACE_VERSION:
+        st.error("La versione dello studio è stata aggiornata. Contatta il ricercatore prima di continuare; i dati già salvati sono conservati.")
+        st.stop()
 recognition_start = next((e for e in st.session_state.feed_events
                           if e.get("event_type") == "recognition_started"), None)
 # Existing recognition runs finish with their original response format. New
@@ -701,6 +708,8 @@ def persist_component_events(new_events, *, rerun_after_save=True):
                             "protocol_version": PROTOCOL_VERSION,
                             "feed_tracking_version": TRACKING_VERSION,
                             "feed_interface_version": FEED_INTERFACE_VERSION,
+                            "impression_version": 3,
+                            "impression_min_ms": 300,
                             "stimuli": [{field: p[field] for field in ("id", "image", "sha256") + METADATA_FIELDS}
                                         for p in study["posts"] + study["recognition_new_posts"]]},
             })

@@ -52,8 +52,10 @@ export default function (component) {
   const history = Array.isArray(data?.history) ? data.history : [];
   const outbox = feedOutbox(sessionId, history);
   const recovered = [...history, ...outbox.pending];
+  const validImpression = e => e.event_type === 'post_impression' && e.details?.impression_version === FEED_IMPRESSION_VERSION && e.details?.visible_duration_ms >= FEED_IMPRESSION_MIN_MS;
   let s = root.__instalab_state;
-  if (!s || s.participantId !== participantId || s.sessionId !== sessionId || s.phaseToken !== phaseToken) {
+  const sameState = !!s && s.participantId === participantId && s.sessionId === sessionId && s.phaseToken === phaseToken;
+  if (!sameState) {
     s = { participantId, sessionId, phaseToken, tab:'home', overlay:null, overlayPost:null, storyIndex:0, query:'',
           liked:new Set(), disliked:new Set(), saved:new Set(), followed:new Set(), comments:{}, expanded:new Set(),
           events:recovered.slice(), started:Date.now(), seen:new Set(), choice:null, shownAt:null, resetScroll:true,
@@ -70,9 +72,14 @@ export default function (component) {
       if (e.event_type === 'comment_submit') {
         (s.comments[e.post_id] ||= []).push({ username:'you', text:e.details?.text || '' });
       }
-      if (e.event_type === 'post_impression') s.seen.add(e.post_id);
+      if (validImpression(e)) s.seen.add(e.post_id);
     }
     root.__instalab_state = s;
+  }
+  if (!recognition) {
+    for (const e of recovered) if (validImpression(e)) s.seen.add(e.post_id);
+    const missing = new Set(data?.missing_post_ids || []);
+    if (Array.isArray(data?.missing_post_ids)) for (const p of posts) if (!missing.has(p.id)) s.seen.add(p.id);
   }
   s.disliked ||= new Set();
   s.commentDrafts ||= {};
@@ -92,6 +99,37 @@ export default function (component) {
   if(!recognition)s.tab='home';
 
   let observer;
+  const missingLocal = () => posts.filter(p => !s.seen.has(p.id));
+  const progressText = () => `Post visualizzati: ${posts.length-missingLocal().length}/${posts.length}`;
+  const syncFeedProgress = () => {
+    if (recognition || !root.isConnected) return;
+    const remaining = missingLocal().length;
+    root.querySelectorAll('.feed-progress').forEach(el => {if(el.textContent !== progressText()) el.textContent = progressText();});
+    root.querySelectorAll('.post-seen').forEach(el => {
+      const seen = s.seen.has(el.closest('article[data-post]')?.dataset.post);
+      const label = seen ? 'Visto' : 'Da vedere';
+      if (el.textContent !== label) el.textContent = label;
+      el.classList.toggle('is-seen', seen);
+    });
+    root.querySelectorAll('[data-action="review_unseen"]').forEach(btn => {btn.hidden = !remaining || !!s.transitionPending;});
+    const message = root.querySelector('.feed-end-message');
+    if(message) {
+      const label = s.transitionPending ? 'Salvataggio in corso…' : remaining ? `Mancano ${remaining} post. Puoi ritrovare il prossimo con il pulsante dedicato.` : data?.phase1_ready ? 'Puoi proseguire.' : 'Salvataggio delle visualizzazioni in corso…';
+      if(message.textContent !== label) message.textContent = label;
+    }
+    const next = root.querySelector('[data-action="begin_recognition"]');
+    if(next) next.disabled = !data?.phase1_ready || remaining>0 || !!s.transitionPending;
+  };
+  // Persist events locally immediately, but coalesce ordinary feed transmissions.
+  // Recognition responses and phase transitions bypass the timer.
+  const flushEvents = () => {
+    if(s.flushTimer) clearTimeout(s.flushTimer);
+    s.flushTimer = null;
+    if(!outbox.pending.length) return;
+    try {setStateValue('events', outbox.pending.slice());} catch (_) { /* Retry from the persisted outbox. */ }
+  };
+  const scheduleFlush = () => {if(!s.flushTimer) s.flushTimer = setTimeout(flushEvents, 500);};
+  if(s.flushTimer) {clearTimeout(s.flushTimer);s.flushTimer=null;}
   let socialActionId = null;
   const firstReactionPosts = new Set(recovered.filter(e => ['like','dislike'].includes(e.event_type)).map(e => e.post_id));
   const socialTypes = new Set(['like','unlike','dislike','remove_dislike','save','unsave','open_comments','expand_comments','comment_submit','share_confirmed']);
@@ -108,8 +146,9 @@ export default function (component) {
     };
     s.events.push(event);
     outbox.push(event);
-    // Keep all events in the browser for the demo session; Python deduplicates IDs.
-    try {setStateValue('events', s.events);} catch (_) { /* Replay the outbox on reconnect. */ }
+    if (!recognition && validImpression(event)) {s.seen.add(postId);syncFeedProgress();}
+    if(recognition || type==='begin_recognition' || type==='feed_tracking_started') flushEvents();
+    else scheduleFlush();
   };
   let tracker;
   if (!recognition) {
@@ -146,6 +185,7 @@ export default function (component) {
        <header class="post-header">
          <span class="avatar-button">${profileAvatar(p.avatar_url)}</span>
          <div class="post-header-main"><div class="post-name-row"><span class="username-link">${escape(p.username)}</span>${p.verified?'<span class="verified" aria-label="Account verificato">✓</span>':''}<span class="time-dot">·</span><span class="time-small">${timeLabel(Number(p.minutes_ago)||42)}</span></div>${p.location?`<div class="post-location">${escape(p.location)}</div>`:''}</div>
+         ${!recognition?`<span class="post-seen ${s.seen.has(p.id)?'is-seen':''}">${s.seen.has(p.id)?'Visto':'Da vedere'}</span>`:''}
          <button class="icon-button options" data-action="post_more" data-post="${escape(p.id)}" aria-label="Opzioni">${ico('more')}</button>
        </header>
        <div class="photo-wrap" data-doublepost="${escape(p.id)}">
@@ -186,7 +226,7 @@ export default function (component) {
         <p class="recognition-status" role="status" aria-live="polite" ${s.submitted?'':'hidden'}>${s.submitted?'Salvataggio in corso…':''}</p>
       </article></main></div>`;
   };
-  const home = () => `<div class="feed-area"><main class="timeline"><div class="post-list">${posts.map(post).join('')}</div><div class="end-feed"><div class="end-check">${ico('check')}</div><strong>Hai raggiunto la fine del feed</strong>${data?.phase==='feed'?`<span class="feed-progress" aria-live="polite">Volti visualizzati: ${posts.length-(data.missing_post_ids?.length ?? posts.length)} di ${posts.length}</span><span>${data.phase1_ready?'Puoi proseguire.':'Alcuni volti non sono rimasti visibili abbastanza a lungo, oppure il salvataggio è ancora in corso. Rivedi i volti mancanti.'}</span>${!data.phase1_ready && data.missing_post_ids?.length?'<button class="review-unseen" data-action="review_unseen">Mostra il prossimo volto da visualizzare</button>':''}${s.transitionPending?'<span class="feed-transition-status" role="status" aria-live="polite">Aggiornamento del feed…</span>':''}<button class="phase-next" data-action="begin_recognition" ${data.phase1_ready&&!s.transitionPending?'':'disabled'}>Continua</button>`:'<span>Fine dell’anteprima del feed.</span>'}</div></main></div>`;
+  const home = () => `<div class="feed-area"><main class="timeline">${data?.phase==='feed'?`<div class="feed-progress-bar"><span class="feed-progress" aria-live="polite">${progressText()}</span><button class="review-unseen progress-review" data-action="review_unseen" ${missingLocal().length?'':'hidden'}>Vai al prossimo</button></div>`:''}<div class="post-list">${posts.map(post).join('')}</div><div class="end-feed"><div class="end-check">${ico('check')}</div><strong>Hai raggiunto la fine del feed</strong>${data?.phase==='feed'?`<span class="feed-progress" aria-live="polite">${progressText()}</span><span class="feed-end-message"></span><button class="review-unseen" data-action="review_unseen" ${missingLocal().length?'':'hidden'}>Mostra il prossimo post da visualizzare</button><button class="phase-next" data-action="begin_recognition" disabled>Continua</button>`:'<span>Fine dell’anteprima del feed.</span>'}</div></main></div>`;
   const explore = (savedOnly=false) => `<section class="other-page"><header class="other-header"><h2>${savedOnly?'Elementi salvati':'Esplora'}</h2><p>${savedOnly?'I post che hai salvato':'Scopri i post della simulazione'}</p></header><div class="explore-grid">${posts.filter(p=>!savedOnly||s.saved.has(p.id)).map(p=>`<button class="explore-tile" data-action="open_post" data-post="${escape(p.id)}"><img src="${escape(p.image_url)}" alt=""/><span>${ico('heart',true,18)} ${shorten(Number(p.initial_likes)||0)}</span></button>`).join('')||'<div class="empty-state">Non hai ancora salvato nessun post.</div>'}</div></section>`;
   const search = () => `<section class="other-page"><header class="other-header"><h2>Cerca</h2><p>Cerca profili e post dimostrativi</p></header><div class="search-box">${ico('search')}<input autofocus class="search-input" type="search" placeholder="Cerca" value="${escape(s.query)}" aria-label="Cerca nel feed" /></div><div class="search-results">${posts.filter(p=>p.username.toLowerCase().includes(s.query.toLowerCase())||p.caption.toLowerCase().includes(s.query.toLowerCase())).map(p=>`<button class="search-result" data-action="open_post" data-post="${escape(p.id)}">${profileAvatar(p.avatar_url)}<span><strong>${escape(p.username)}</strong><small>${escape(p.location)}</small></span>${ico('chevron',false,18)}</button>`).join('')}</div></section>`;
   const profile = () => `<section class="other-page profile-page"><div class="profile-header"><span class="large-avatar">${ico('profile',false,48)}</span><div><div class="profile-username">you.research <span class="demo-tag">Account demo</span></div><div class="profile-stats"><span><strong>0</strong> post</span><span><strong>0</strong> follower</span><span><strong>${s.followed.size}</strong> seguiti</span></div><p>Profilo di simulazione per studi di ricerca.</p></div></div><div class="profile-tabs"><button class="active">${ico('grid',false,17)} Post</button><button data-action="nav" data-tab="saved">${ico('bookmark',false,17)} Elementi salvati</button></div><div class="empty-state">I post del feed sono esempi, non appartengono a questo profilo.</div></section>`;
@@ -320,6 +360,7 @@ export default function (component) {
       if(s.tab==='home' && !s.overlay) root.querySelectorAll('.post .photo-wrap').forEach(el=>observer.observe(el));
     }
     wireImages();
+    syncFeedProgress();
   };
 
   const submitRecognition = () => {
@@ -370,13 +411,14 @@ export default function (component) {
     }
     if(s.transitionPending)return;
     if(action==='begin_recognition') {
-      if(data?.phase1_ready){s.transitionPending=true;tracker?.finalize();signal('begin_recognition');render();}
+      if(data?.phase1_ready && !missingLocal().length){s.transitionPending=true;tracker?.finalize();signal('begin_recognition');syncFeedProgress();}
       return;
     }
     if(action==='review_unseen') {
-      const missingId=data?.missing_post_ids?.[0];
+      const missingId=missingLocal()[0]?.id;
       const target=missingId && root.querySelector(`article[data-post="${CSS.escape(missingId)}"] .photo-wrap`);
       if(target){
+        signal('review_unseen',missingId,{method:'next_missing_post'});
         target.scrollIntoView({block:'center',behavior:'instant'});
         if(observer){observer.unobserve(target);observer.observe(target);}
       }
@@ -446,8 +488,15 @@ export default function (component) {
     // Update icon and count after the heart burst animation.
     window.setTimeout(()=>{if(root.isConnected)render();},300);
   };
-  render();
-  if (outbox.pending.length) {try {setStateValue('events', s.events);} catch (_) {}}
+  // A feed acknowledgement only updates indicators; preserve the scroll DOM.
+  // A fresh mount or phase change still renders the complete interface.
+  const existingPosts = [...root.querySelectorAll('.post-list article[data-post]')];
+  const canKeepFeed = sameState && !recognition && s.tab==='home' && existingPosts.length===posts.length
+    && posts.every((p,i)=>existingPosts[i]?.dataset.post===p.id)
+    && !!root.querySelector('.feed-progress-bar');
+  if(canKeepFeed) {syncFeedProgress();tracker?.afterRender();}
+  else render();
+  if (outbox.pending.length) {if(recognition) flushEvents();else scheduleFlush();}
   const preloads=root.__imagePreloads ||= new Map();
   for(const source of data?.preload_images || []){
     if(!source || preloads.has(source))continue;
@@ -456,5 +505,17 @@ export default function (component) {
     preloads.set(source,image);
     if(preloads.size>4)preloads.delete(preloads.keys().next().value);
   }
-  return () => { if(observer)observer.disconnect();tracker?.cleanup(); root.onclick=null;root.onsubmit=null;root.oninput=null;root.ondblclick=null; };
+  // Try to deliver queued feed events before the tab is backgrounded.
+  // The persisted outbox remains the fallback if delivery is interrupted.
+  const flushHidden = () => {if(document.hidden) flushEvents();};
+  if(!recognition) {
+    document.addEventListener('visibilitychange', flushHidden);
+    window.addEventListener('pagehide', flushEvents);
+  }
+  return () => {
+    document.removeEventListener('visibilitychange', flushHidden);
+    window.removeEventListener('pagehide', flushEvents);
+    if(observer)observer.disconnect();tracker?.cleanup();
+    root.onclick=null;root.onsubmit=null;root.oninput=null;root.ondblclick=null;
+  };
 }
