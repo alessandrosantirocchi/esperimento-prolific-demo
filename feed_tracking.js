@@ -1,7 +1,7 @@
 // Timing is independent of rendering: the same tracker survives component reruns.
 const FEED_TRACKING_VERSION = 1;
-const FEED_IMPRESSION_VERSION = 2;
-const FEED_IMPRESSION_MIN_MS = 750;
+const FEED_IMPRESSION_VERSION = 3;
+const FEED_IMPRESSION_MIN_MS = 300;
 const FEED_IMPRESSION_THRESHOLD = 0.6;
 const feedEventId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
