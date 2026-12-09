@@ -40,6 +40,23 @@ if str(st.query_params.get("researcher", "0")) == "1":
     render_dashboard()
     st.stop()
 
+def has_committed_phase_event(state, event_type, phase):
+    """Only acknowledge a transition saved for this exact participant/session."""
+    session_id = state.get("recording_session_id")
+    participant = state.get("participant_id")
+    return bool(session_id and participant and any(
+        event.get("event_type") == event_type
+        and event.get("phase") == phase
+        and event.get("session_id") == session_id
+        and event.get("participant_id") == participant
+        for event in state.get("feed_events", [])
+    ))
+
+
+# A phase flag alone must never expose the unexpected recognition task.
+memory_unlocked = has_committed_phase_event(st.session_state, "begin_recognition", "feed")
+memory_screen_allowed = (memory_unlocked
+                         and st.session_state.get("experiment_phase") in ("recognition_intro", "recognition"))
 # Remove Streamlit visual chrome so the simulation fills the entire viewport.
 st.markdown(
     """
@@ -53,15 +70,21 @@ st.markdown(
       div[data-testid="stElementContainer"] { margin: 0 !important; }
       /* Impression events trigger reruns; keep the stimulus at full opacity. */
       .st-key-instalab_main_feed { opacity: 1 !important; transition: none !important; }
-      .st-key-recognition_info {max-width:700px;margin:48px auto;padding:24px;color:#202027;}
-      .st-key-recognition_info h1, .st-key-recognition_info p {color:#202027;}
+      .st-key-recognition_info, .st-key-recognition_complete {max-width:700px;margin:48px auto;padding:24px;color:#202027;}
+      .st-key-recognition_info h1, .st-key-recognition_info p,
+      .st-key-recognition_complete h1, .st-key-recognition_complete p {color:#202027;}
+      .instalab-neutral-loading {position:fixed;inset:0;z-index:2147483646;background:#fff;
+        display:grid;place-items:center;color:#44444d;font-size:16px;pointer-events:auto;}
+      [data-stale="true"] .st-key-recognition_info,
+      .st-key-recognition_info[data-stale="true"] {display:none!important;}
       [data-testid="stSpinner"] {position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);
         z-index:10000;width:max-content;max-width:calc(100vw - 32px);padding:16px 20px;
         border:1px solid #e4e6ec;border-radius:14px;background:#fff;color:#202027;
         box-shadow:0 8px 32px #20202718;}
       [data-testid="stSpinner"] p {color:#202027;}
     </style>
-    """,
+    """ + ("" if memory_screen_allowed else
+           "<style>.st-key-recognition_info,.st-key-recognition_complete{display:none!important;}</style>"),
     unsafe_allow_html=True,
 )
 
@@ -472,32 +495,50 @@ if not st.session_state.get("feed_instructions_completed", False) and not st.ses
 
 participant_details = st.session_state.get("participant_demographics", {})
 
+# Resolve the phase before preparing any assets. A stale UI state cannot skip
+# incidental encoding, and the memory screen is not emitted before the commit.
+phase = st.session_state.get("experiment_phase", "feed")
+if not memory_unlocked:
+    phase = "feed"
+elif phase == "recognition" and not has_committed_phase_event(st.session_state, "recognition_started", "recognition"):
+    phase = "recognition_intro"
+st.session_state.experiment_phase = phase
+
+# A neutral, opaque loading screen covers any stale UI during the first mount.
+# Do not show it on ordinary feed telemetry reruns.
+loading_placeholder = st.empty()
+if phase == "feed" and "prepared_study" not in st.session_state:
+    loading_placeholder.markdown(
+        '<div class="instalab-neutral-loading" role="status">Caricamento…</div>',
+        unsafe_allow_html=True,
+    )
 try:
-    with st.spinner("Aggiornamento del feed…"):
-        catalog = getattr(stimulus_catalog, "load_catalog_cached", load_catalog)(BASE)
-        if "stimulus_selection" not in st.session_state:
-            if st.session_state.get("recording_initialized", False):
-                st.error("Gli stimoli sono cambiati. Ricarica la pagina per iniziare una nuova sessione.")
-                st.stop()
-            st.session_state.stimulus_selection = select_sets(catalog)
-        if (st.session_state.stimulus_selection.get("protocol_version") != PROTOCOL_VERSION
-                or st.session_state.stimulus_selection["fingerprint"] != catalog.fingerprint):
-            st.error("La configurazione dello studio è cambiata. Ricarica la pagina per iniziare una nuova sessione.")
+    catalog = getattr(stimulus_catalog, "load_catalog_cached", load_catalog)(BASE)
+    if "stimulus_selection" not in st.session_state:
+        if st.session_state.get("recording_initialized", False):
+            st.error("Gli stimoli sono cambiati. Ricarica la pagina per iniziare una nuova sessione.")
             st.stop()
-        include_new = st.session_state.get("experiment_phase", "feed") == "recognition"
-        selection = st.session_state.stimulus_selection
-        study_key = (str(catalog.base), catalog.fingerprint, tuple(selection["feed"]), tuple(selection["new"]), include_new)
-        if st.session_state.get("prepared_study_key") != study_key:
-            if include_new and st.session_state.get("prepared_memory_key") == study_key:
-                st.session_state.prepared_study = st.session_state.pop("prepared_memory")
-                st.session_state.pop("prepared_memory_key", None)
-            else:
-                st.session_state.prepared_study = load_stimuli(catalog, selection, include_new_images=include_new)
-            st.session_state.prepared_study_key = study_key
-        study = st.session_state.prepared_study
+        st.session_state.stimulus_selection = select_sets(catalog)
+    if (st.session_state.stimulus_selection.get("protocol_version") != PROTOCOL_VERSION
+            or st.session_state.stimulus_selection["fingerprint"] != catalog.fingerprint):
+        st.error("La configurazione dello studio è cambiata. Ricarica la pagina per iniziare una nuova sessione.")
+        st.stop()
+    include_new = st.session_state.get("experiment_phase", "feed") == "recognition"
+    selection = st.session_state.stimulus_selection
+    study_key = (str(catalog.base), catalog.fingerprint, tuple(selection["feed"]), tuple(selection["new"]), include_new)
+    if st.session_state.get("prepared_study_key") != study_key:
+        if include_new and st.session_state.get("prepared_memory_key") == study_key:
+            st.session_state.prepared_study = st.session_state.pop("prepared_memory")
+            st.session_state.pop("prepared_memory_key", None)
+        else:
+            st.session_state.prepared_study = load_stimuli(catalog, selection, include_new_images=include_new)
+        st.session_state.prepared_study_key = study_key
+    study = st.session_state.prepared_study
 except (CatalogError, OSError, ValueError, KeyError):
     st.error("Non è stato possibile preparare le fotografie. Il ricercatore deve verificare la configurazione degli stimoli.")
     st.stop()
+finally:
+    loading_placeholder.empty()
 css, js = load_frontend()
 
 posts_by_id = {post["id"]: post for post in study.get("posts", [])}
@@ -529,7 +570,7 @@ recognition_start = next((e for e in st.session_state.feed_events
 # starts record the confidence requirement before any recognition trial begins.
 confidence_required = (recognition_start is None or
                        recognition_start.get("details", {}).get("confidence_scale_version") == CONFIDENCE_SCALE_VERSION)
-if phase == "recognition_intro":
+if phase == "recognition_intro" and memory_unlocked:
     with st.container(key="recognition_info"):
         st.title("Hai già visto questo volto?")
         st.write("Ora vedrai alcuni volti del feed precedente insieme a volti nuovi. Per ogni fotografia, indica se ricordi di averla vista nella prima parte.")
@@ -551,7 +592,7 @@ if phase == "recognition_intro":
             if st.button("Riprova aggiornamento"):
                 st.rerun()
             st.stop()
-        if st.button("Inizia il riconoscimento", type="primary"):
+        if st.button("Inizia il riconoscimento", key="start_recognition_button", type="primary"):
             event = {"event_id": "recognition_started", "event_type": "recognition_started",
                      "participant_id": participant_id, "session_id": st.session_state.recording_session_id,
                      **participant_details,
@@ -710,6 +751,7 @@ def persist_component_events(new_events, *, rerun_after_save=True):
                             "feed_interface_version": FEED_INTERFACE_VERSION,
                             "impression_version": 3,
                             "impression_min_ms": 300,
+                            "ui_transition_version": "guarded-memory-v1",
                             "stimuli": [{field: p[field] for field in ("id", "image", "sha256") + METADATA_FIELDS}
                                         for p in study["posts"] + study["recognition_new_posts"]]},
             })
@@ -750,7 +792,7 @@ if phase == "recognition" and remaining_trials:
                             if t["post_id"] not in answered_ids]
 
 if phase == "recognition" and not remaining_trials:
-    with st.container(key="recognition_info"):
+    with st.container(key="recognition_complete"):
         st.title("Prova completata")
         st.write("Grazie per la partecipazione. Tutte le risposte sono state salvate sul server.")
         if str(st.query_params.get("preview", "0")) == "1":
