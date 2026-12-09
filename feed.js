@@ -54,7 +54,8 @@ export default function (component) {
   const recovered = [...history, ...outbox.pending];
   const validImpression = e => e.event_type === 'post_impression' && e.details?.impression_version === FEED_IMPRESSION_VERSION && e.details?.visible_duration_ms >= FEED_IMPRESSION_MIN_MS;
   let s = root.__instalab_state;
-  if (!s || s.participantId !== participantId || s.sessionId !== sessionId || s.phaseToken !== phaseToken) {
+  const sameState = !!s && s.participantId === participantId && s.sessionId === sessionId && s.phaseToken === phaseToken;
+  if (!sameState) {
     s = { participantId, sessionId, phaseToken, tab:'home', overlay:null, overlayPost:null, storyIndex:0, query:'',
           liked:new Set(), disliked:new Set(), saved:new Set(), followed:new Set(), comments:{}, expanded:new Set(),
           events:recovered.slice(), started:Date.now(), seen:new Set(), choice:null, shownAt:null, resetScroll:true,
@@ -146,7 +147,7 @@ export default function (component) {
     s.events.push(event);
     outbox.push(event);
     if (!recognition && validImpression(event)) {s.seen.add(postId);syncFeedProgress();}
-    if(recognition || type==='begin_recognition' || type==='feed_tracking_finalized' || type==='feed_tracking_started') flushEvents();
+    if(recognition || type==='begin_recognition' || type==='feed_tracking_started') flushEvents();
     else scheduleFlush();
   };
   let tracker;
@@ -490,7 +491,7 @@ export default function (component) {
   // A feed acknowledgement only updates indicators; preserve the scroll DOM.
   // A fresh mount or phase change still renders the complete interface.
   const existingPosts = [...root.querySelectorAll('.post-list article[data-post]')];
-  const canKeepFeed = !recognition && s.tab==='home' && existingPosts.length===posts.length
+  const canKeepFeed = sameState && !recognition && s.tab==='home' && existingPosts.length===posts.length
     && posts.every((p,i)=>existingPosts[i]?.dataset.post===p.id)
     && !!root.querySelector('.feed-progress-bar');
   if(canKeepFeed) {syncFeedProgress();tracker?.afterRender();}
@@ -504,5 +505,17 @@ export default function (component) {
     preloads.set(source,image);
     if(preloads.size>4)preloads.delete(preloads.keys().next().value);
   }
-  return () => { if(observer)observer.disconnect();tracker?.cleanup(); root.onclick=null;root.onsubmit=null;root.oninput=null;root.ondblclick=null; };
+  // Try to deliver queued feed events before the tab is backgrounded.
+  // The persisted outbox remains the fallback if delivery is interrupted.
+  const flushHidden = () => {if(document.hidden) flushEvents();};
+  if(!recognition) {
+    document.addEventListener('visibilitychange', flushHidden);
+    window.addEventListener('pagehide', flushEvents);
+  }
+  return () => {
+    document.removeEventListener('visibilitychange', flushHidden);
+    window.removeEventListener('pagehide', flushEvents);
+    if(observer)observer.disconnect();tracker?.cleanup();
+    root.onclick=null;root.onsubmit=null;root.oninput=null;root.ondblclick=null;
+  };
 }
