@@ -394,7 +394,7 @@ class IntroductionTests(unittest.TestCase):
         order = app.session_state["feed_post_order"]
         def impressions(ms, suffix):
             return [{"event_id": f"{suffix}-{i}", "event_type": "post_impression",
-                     "post_id": post, "details": {"impression_version": 2,
+                     "post_id": post, "details": {"impression_version": 3,
                      "visible_duration_ms": ms, "threshold": 0.6,
                      "visibility_basis": "image_or_viewport"}} for i, post in enumerate(order)]
         def submit(rows):
@@ -405,7 +405,7 @@ class IntroductionTests(unittest.TestCase):
         submit(impressions(100, "fast") + [{"event_id": "early", "event_type": "begin_recognition"}])
         self.assertEqual(app.session_state["experiment_phase"], "feed")
         self.assertFalse(any(e["event_type"] == "post_impression" for e in app.session_state["feed_events"]))
-        submit(impressions(750, "valid"))
+        submit(impressions(300, "valid"))
         self.assertEqual(len([e for e in app.session_state["feed_events"] if e["event_type"] == "post_impression"]), 30)
         submit([{"event_id": "ready", "event_type": "begin_recognition"}])
         self.assertEqual(app.session_state["experiment_phase"], "recognition_intro")
