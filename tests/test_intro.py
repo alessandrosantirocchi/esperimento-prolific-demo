@@ -53,7 +53,7 @@ class IntroductionTests(unittest.TestCase):
         state = app.session_state
         event = {"event_id": "test-feed-completed", "event_type": "begin_recognition",
                  "phase": "feed", "session_id": state["recording_session_id"],
-                 "participant_id": state["participant_id"]}
+                 "participant_id": state["participant_id"], **state.get("participant_demographics", {})}
         state["feed_events"] = [*state["feed_events"], event]
         state["seen_event_ids"] = state["seen_event_ids"] | {event["event_id"]}
         state["experiment_phase"] = "recognition_intro"
