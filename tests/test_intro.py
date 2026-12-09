@@ -66,6 +66,34 @@ class IntroductionTests(unittest.TestCase):
             app.run()
         self.assertFalse(app.exception)
 
+    def test_memory_instructions_are_hidden_until_recognition_intro(self):
+        app = AppTest.from_file(str(APP)).run()
+        hidden_rule = ".st-key-recognition_info {display:none!important;visibility:hidden!important;}"
+        def assert_hidden():
+            self.assertIn(hidden_rule, app.markdown[0].value)
+            self.assertFalse(any("Hai già visto questo volto?" in title.value for title in app.title))
+            self.assertFalse(any(b.label == "Inizia il riconoscimento" for b in app.button))
+        assert_hidden()
+        app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
+        app.button[0].click().run()
+        assert_hidden()
+        self.complete_details(app, start_feed=False)
+        assert_hidden()
+        next(b for b in app.button if b.key == "start_feed_button").click().run()
+        self.assertFalse(app.exception)
+        assert_hidden()
+        app.run()
+        assert_hidden()
+        self.assertEqual(app.session_state["experiment_phase"], "feed")
+        app.session_state["experiment_phase"] = "recognition_intro"
+        app.run()
+        self.assertNotIn(hidden_rule, app.markdown[0].value)
+        self.assertEqual(app.title[0].value, "Hai già visto questo volto?")
+        next(b for b in app.button if b.label == "Inizia il riconoscimento").click().run()
+        self.assertFalse(app.exception)
+        assert_hidden()
+
     def test_consent_is_required_and_can_be_unchecked(self):
         app = AppTest.from_file(str(APP)).run()
         self.assertFalse(app.exception)
