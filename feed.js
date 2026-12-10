@@ -1,7 +1,7 @@
 // Social Feed — social feed simulator. Stimuli come from stimuli.csv and images/.
 // No real Instagram API, accounts, or external communication.
 export default function (component) {
-  const { parentElement, data, setStateValue } = component;
+  const { parentElement, data, setStateValue, setTriggerValue } = component;
   const root = parentElement.querySelector('#instalab-root');
   if (!root) return;
   const participantId = data?.participant_id || data?.session_id || 'LOCAL_PREVIEW';
@@ -95,7 +95,7 @@ export default function (component) {
       s.submitted=true;
     }
   }
-  s.transitionPending ||= !recognition && recovered.some(e=>e.event_type==='begin_recognition');
+  s.transitionPending = !recognition && recovered.some(e=>e.event_type==='begin_recognition');
   if(!recognition)s.tab='home';
 
   let observer;
@@ -118,18 +118,59 @@ export default function (component) {
       if(message.textContent !== label) message.textContent = label;
     }
     const next = root.querySelector('[data-action="begin_recognition"]');
-    if(next) next.disabled = !data?.phase1_ready || remaining>0 || !!s.transitionPending;
+    if(next) next.disabled = remaining>0 || !!s.transitionPending;
+    syncDeliveryStatus();
   };
   // Persist events locally immediately, but coalesce ordinary feed transmissions.
   // Recognition responses and phase transitions bypass the timer.
-  const flushEvents = () => {
+  // A state update alone is not sufficient to resend an unchanged value.
+  // Use a transient trigger for retries, while retaining the persistent state
+  // for the existing fast recognition path. Never invent an acknowledgement.
+  const delivery = s.delivery ||= {attempts:0, sentAt:0, signature:'', timer:null};
+  const retryMs = 5000, maxAttempts = 3;
+  const waitingForCommit = () => outbox.pending.length > 0 &&
+    (recognition ? s.submitted : s.transitionPending || !missingLocal().length);
+  const syncDeliveryStatus = () => {
+    const waiting = waitingForCommit();
+    const delayed = waiting && delivery.sentAt && Date.now()-delivery.sentAt >= retryMs;
+    const label = delivery.attempts >= maxAttempts && delayed
+      ? 'Salvataggio non confermato. Riprova senza chiudere la pagina.'
+      : delayed ? 'Salvataggio in corso. Puoi riprovare senza perdere le risposte.'
+      : 'Salvataggio in corso…';
+    root.querySelectorAll('.delivery-retry').forEach(el => {el.hidden = !delayed;});
+    if(waiting && (s.transitionPending || recognition)) {
+      const status = root.querySelector(recognition ? '.recognition-status' : '.feed-end-message');
+      if(status) {status.hidden=false;status.textContent=label;}
+    }
+  };
+  const armDeliveryRetry = () => {
+    if(delivery.timer || !waitingForCommit() || (delivery.attempts>=maxAttempts && Date.now()-delivery.sentAt>=retryMs)) return;
+    delivery.timer = setTimeout(() => {
+      delivery.timer=null;
+      if(!root.isConnected || root.__instalab_state!==s || !waitingForCommit()) return;
+      syncDeliveryStatus();
+      if(delivery.attempts < maxAttempts) flushEvents(true);
+    }, Math.max(100, retryMs-(Date.now()-delivery.sentAt)));
+  };
+  const flushEvents = (retry=false) => {
     if(s.flushTimer) clearTimeout(s.flushTimer);
     s.flushTimer = null;
-    if(!outbox.pending.length) return;
-    try {setStateValue('events', outbox.pending.slice());} catch (_) { /* Retry from the persisted outbox. */ }
+    const batch = outbox.pending.slice();
+    if(!batch.length) return;
+    const signature = batch.map(e=>e.event_id).join('|');
+    if(delivery.signature!==signature) {delivery.signature=signature;delivery.attempts=0;}
+    delivery.attempts++;
+    delivery.sentAt=Date.now();
+    try {
+      if(retry && typeof setTriggerValue==='function') setTriggerValue('delivery', batch);
+      else setStateValue('events', batch);
+    } catch (_) { /* Keep the queue; retry after a delay. */ }
+    if(delivery.timer) {clearTimeout(delivery.timer);delivery.timer=null;}
+    armDeliveryRetry();
   };
   const scheduleFlush = () => {if(!s.flushTimer) s.flushTimer = setTimeout(flushEvents, 500);};
   if(s.flushTimer) {clearTimeout(s.flushTimer);s.flushTimer=null;}
+  if(delivery.timer) {clearTimeout(delivery.timer);delivery.timer=null;}
   let socialActionId = null;
   const firstReactionPosts = new Set(recovered.filter(e => ['like','dislike'].includes(e.event_type)).map(e => e.post_id));
   const socialTypes = new Set(['like','unlike','dislike','remove_dislike','save','unsave','open_comments','expand_comments','comment_submit','share_confirmed']);
@@ -223,10 +264,10 @@ export default function (component) {
             return `<button type="button" data-action="recognition_confidence" data-confidence-value="${value}" aria-label="${value} — ${label}" aria-pressed="${s.confidence===value}" disabled>${value}</button>`;
           }).join('')}</div><div class="confidence-anchors" aria-hidden="true"><span>1 · Per nulla sicuro/a</span><span>5 · Del tutto sicuro/a</span></div>
         </fieldset>`:''}
-        <p class="recognition-status" role="status" aria-live="polite" ${s.submitted?'':'hidden'}>${s.submitted?'Salvataggio in corso…':''}</p>
+        <p class="recognition-status" role="status" aria-live="polite" ${s.submitted?'':'hidden'}>${s.submitted?'Salvataggio in corso…':''}</p><button type="button" class="delivery-retry" data-action="retry_delivery" hidden>Riprova il salvataggio</button>
       </article></main></div>`;
   };
-  const home = () => `<div class="feed-area"><main class="timeline">${data?.phase==='feed'?`<div class="feed-progress-bar"><span class="feed-progress" aria-live="polite">${progressText()}</span><button class="review-unseen progress-review" data-action="review_unseen" ${missingLocal().length?'':'hidden'}>Vai al prossimo</button></div>`:''}<div class="post-list">${posts.map(post).join('')}</div><div class="end-feed"><div class="end-check">${ico('check')}</div><strong>Hai raggiunto la fine del feed</strong>${data?.phase==='feed'?`<span class="feed-progress" aria-live="polite">${progressText()}</span><span class="feed-end-message"></span><button class="review-unseen" data-action="review_unseen" ${missingLocal().length?'':'hidden'}>Mostra il prossimo post da visualizzare</button><button class="phase-next" data-action="begin_recognition" disabled>Continua</button>`:'<span>Fine dell’anteprima del feed.</span>'}</div></main></div>`;
+  const home = () => `<div class="feed-area"><main class="timeline">${data?.phase==='feed'?`<div class="feed-progress-bar"><span class="feed-progress" aria-live="polite">${progressText()}</span><button class="review-unseen progress-review" data-action="review_unseen" ${missingLocal().length?'':'hidden'}>Vai al prossimo</button></div>`:''}<div class="post-list">${posts.map(post).join('')}</div><div class="end-feed"><div class="end-check">${ico('check')}</div><strong>Hai raggiunto la fine del feed</strong>${data?.phase==='feed'?`<span class="feed-progress" aria-live="polite">${progressText()}</span><span class="feed-end-message"></span><button class="review-unseen" data-action="review_unseen" ${missingLocal().length?'':'hidden'}>Mostra il prossimo post da visualizzare</button><button class="phase-next" data-action="begin_recognition" disabled>Continua</button><button type="button" class="delivery-retry" data-action="retry_delivery" hidden>Riprova il salvataggio</button>`:'<span>Fine dell’anteprima del feed.</span>'}</div></main></div>`;
   const explore = (savedOnly=false) => `<section class="other-page"><header class="other-header"><h2>${savedOnly?'Elementi salvati':'Esplora'}</h2><p>${savedOnly?'I post che hai salvato':'Scopri i post della simulazione'}</p></header><div class="explore-grid">${posts.filter(p=>!savedOnly||s.saved.has(p.id)).map(p=>`<button class="explore-tile" data-action="open_post" data-post="${escape(p.id)}"><img src="${escape(p.image_url)}" alt=""/><span>${ico('heart',true,18)} ${shorten(Number(p.initial_likes)||0)}</span></button>`).join('')||'<div class="empty-state">Non hai ancora salvato nessun post.</div>'}</div></section>`;
   const search = () => `<section class="other-page"><header class="other-header"><h2>Cerca</h2><p>Cerca profili e post dimostrativi</p></header><div class="search-box">${ico('search')}<input autofocus class="search-input" type="search" placeholder="Cerca" value="${escape(s.query)}" aria-label="Cerca nel feed" /></div><div class="search-results">${posts.filter(p=>p.username.toLowerCase().includes(s.query.toLowerCase())||p.caption.toLowerCase().includes(s.query.toLowerCase())).map(p=>`<button class="search-result" data-action="open_post" data-post="${escape(p.id)}">${profileAvatar(p.avatar_url)}<span><strong>${escape(p.username)}</strong><small>${escape(p.location)}</small></span>${ico('chevron',false,18)}</button>`).join('')}</div></section>`;
   const profile = () => `<section class="other-page profile-page"><div class="profile-header"><span class="large-avatar">${ico('profile',false,48)}</span><div><div class="profile-username">you.research <span class="demo-tag">Account demo</span></div><div class="profile-stats"><span><strong>0</strong> post</span><span><strong>0</strong> follower</span><span><strong>${s.followed.size}</strong> seguiti</span></div><p>Profilo di simulazione per studi di ricerca.</p></div></div><div class="profile-tabs"><button class="active">${ico('grid',false,17)} Post</button><button data-action="nav" data-tab="saved">${ico('bookmark',false,17)} Elementi salvati</button></div><div class="empty-state">I post del feed sono esempi, non appartengono a questo profilo.</div></section>`;
@@ -379,6 +420,12 @@ export default function (component) {
     const action=btn.dataset.action;
     const id=btn.dataset.post||null;
     if(btn.disabled)return;
+    if(action==='retry_delivery') {
+      delivery.attempts=0;
+      flushEvents(true);
+      syncDeliveryStatus();
+      return;
+    }
     if(action==='retry_image') {
       const image=btn.closest('.photo-wrap').querySelector('.post-photo');
       const source=postBy(id)?.image_url;
@@ -411,7 +458,7 @@ export default function (component) {
     }
     if(s.transitionPending)return;
     if(action==='begin_recognition') {
-      if(data?.phase1_ready && !missingLocal().length){s.transitionPending=true;tracker?.finalize();signal('begin_recognition');syncFeedProgress();}
+      if(!missingLocal().length){s.transitionPending=true;tracker?.finalize();signal('begin_recognition');syncFeedProgress();}
       return;
     }
     if(action==='review_unseen') {
@@ -496,7 +543,13 @@ export default function (component) {
     && !!root.querySelector('.feed-progress-bar');
   if(canKeepFeed) {syncFeedProgress();tracker?.afterRender();}
   else render();
-  if (outbox.pending.length) {if(recognition) flushEvents();else scheduleFlush();}
+  if (outbox.pending.length) {
+    // Do not immediately resend the same batch on every server rerun.
+    const signature=outbox.pending.map(e=>e.event_id).join('|');
+    if(signature!==delivery.signature) {if(recognition || s.transitionPending) flushEvents();else scheduleFlush();}
+    else if(waitingForCommit()) armDeliveryRetry();
+  }
+  syncDeliveryStatus();
   const preloads=root.__imagePreloads ||= new Map();
   for(const source of data?.preload_images || []){
     if(!source || preloads.has(source))continue;
@@ -510,11 +563,12 @@ export default function (component) {
   const flushHidden = () => {if(document.hidden) flushEvents();};
   if(!recognition) {
     document.addEventListener('visibilitychange', flushHidden);
-    window.addEventListener('pagehide', flushEvents);
+    window.addEventListener('pagehide', flushHidden);
   }
   return () => {
+    if(delivery.timer) {clearTimeout(delivery.timer);delivery.timer=null;}
     document.removeEventListener('visibilitychange', flushHidden);
-    window.removeEventListener('pagehide', flushEvents);
+    window.removeEventListener('pagehide', flushHidden);
     if(observer)observer.disconnect();tracker?.cleanup();
     root.onclick=null;root.onsubmit=null;root.oninput=null;root.ondblclick=null;
   };

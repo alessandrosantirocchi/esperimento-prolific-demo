@@ -455,6 +455,27 @@ class IntroductionTests(unittest.TestCase):
                             e["session_id"] == app.session_state["recording_session_id"]
                             for e in app.session_state["feed_events"]))
 
+    def test_final_batch_can_commit_feed_and_continue_together(self):
+        app = AppTest.from_file(str(APP)).run()
+        app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
+        app.button[0].click().run()
+        self.complete_details(app)
+        rows = [{"event_id": f"view-{i}", "event_type": "post_impression",
+                 "post_id": post, "details": {"impression_version": 3,
+                 "visible_duration_ms": 300, "threshold": 0.6,
+                 "visibility_basis": "image_or_viewport"}}
+                for i, post in enumerate(app.session_state["feed_post_order"])]
+        rows.append({"event_id": "final-continue", "event_type": "begin_recognition"})
+        with patch("streamlit.components.v2.component",
+                   return_value=lambda **kwargs: SimpleNamespace(events=rows)):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["experiment_phase"], "recognition_intro")
+        self.assertEqual(sum(e["event_type"] == "post_impression"
+                             for e in app.session_state["feed_events"]), 30)
+        self.assertTrue(any("OLD — Già visto" in item.value for item in app.markdown))
+
     def test_recognition_state_advances_before_component_mount(self):
         app = self.start_recognition()
         plan = list(app.session_state["recognition_plan"])
