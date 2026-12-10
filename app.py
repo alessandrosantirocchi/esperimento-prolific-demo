@@ -55,8 +55,7 @@ def has_committed_phase_event(state, event_type, phase):
 
 # A phase flag alone must never expose the unexpected recognition task.
 memory_unlocked = has_committed_phase_event(st.session_state, "begin_recognition", "feed")
-memory_screen_allowed = (memory_unlocked
-                         and st.session_state.get("experiment_phase") in ("recognition_intro", "recognition"))
+memory_screen_allowed = memory_unlocked
 # Remove Streamlit visual chrome so the simulation fills the entire viewport.
 st.markdown(
     """
@@ -500,6 +499,9 @@ participant_details = st.session_state.get("participant_demographics", {})
 phase = st.session_state.get("experiment_phase", "feed")
 if not memory_unlocked:
     phase = "feed"
+elif phase == "feed":
+    # Recover a committed transition if the previous rerun was interrupted.
+    phase = "recognition_intro"
 elif phase == "recognition" and not has_committed_phase_event(st.session_state, "recognition_started", "recognition"):
     phase = "recognition_intro"
 st.session_state.experiment_phase = phase
@@ -672,7 +674,7 @@ def persist_component_events(new_events, *, rerun_after_save=True):
                 continue
             batch_seen_posts.add(event["post_id"])
         if event.get("event_type") == "begin_recognition":
-            if phase != "feed" or not phase1_ready:
+            if phase != "feed" or not set(st.session_state.feed_post_order).issubset(batch_seen_posts):
                 continue
             transition_requested = True
         if phase == "recognition":
@@ -751,7 +753,7 @@ def persist_component_events(new_events, *, rerun_after_save=True):
                             "feed_interface_version": FEED_INTERFACE_VERSION,
                             "impression_version": 3,
                             "impression_min_ms": 300,
-                            "ui_transition_version": "guarded-memory-v1",
+                            "ui_transition_version": "guarded-memory-v2-retry",
                             "stimuli": [{field: p[field] for field in ("id", "image", "sha256") + METADATA_FIELDS}
                                         for p in study["posts"] + study["recognition_new_posts"]]},
             })
@@ -777,7 +779,8 @@ def persist_component_events(new_events, *, rerun_after_save=True):
             st.rerun()
 
 recognition_state_available = False
-if phase == "recognition" and remaining_trials:
+state_events = None
+if phase in ("feed", "recognition") and remaining_trials:
     # Components v2 exposes its latest persistent state under its mount key
     # before the component is mounted during this rerun.
     component_state = st.session_state.get("instalab_main_feed")
@@ -790,6 +793,12 @@ if phase == "recognition" and remaining_trials:
                         if e.get("event_type") == "recognition_response"}
         remaining_trials = [t for t in st.session_state.recognition_plan
                             if t["post_id"] not in answered_ids]
+        if phase == "feed":
+            seen_posts = {e.get("post_id") for e in st.session_state.feed_events
+                          if e.get("event_type") == "post_impression" and e.get("phase", "feed") == "feed"
+                          and valid_impression_details(e.get("details"))}
+            missing_post_ids = [post_id for post_id in st.session_state.feed_post_order if post_id not in seen_posts]
+            phase1_ready = not missing_post_ids
 
 if phase == "recognition" and not remaining_trials:
     with st.container(key="recognition_complete"):
@@ -859,6 +868,7 @@ response = feed_component(
     },
     default={"events": []},
     on_events_change=lambda: None,
+    on_delivery_change=lambda: None,
     width="stretch",
 )
 
@@ -875,6 +885,11 @@ if phase == "feed":
 # The feed retains its original render-then-save path. Recognition normally
 # consumes the current component state before rendering; fall back to the
 # component result if Streamlit has not exposed it in session state yet.
+# A one-shot delivery trigger can repeat an unchanged batch if the state
+# update or its acknowledgement was interrupted. Dedupe on the server.
+delivery = getattr(response, "delivery", None)
+if isinstance(delivery, list) and delivery:
+    persist_component_events(delivery)
 if not recognition_state_available or (response.events or []) != state_events:
     persist_component_events(response.events or [])
 
