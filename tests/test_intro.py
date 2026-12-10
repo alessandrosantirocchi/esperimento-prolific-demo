@@ -46,13 +46,25 @@ class IntroductionTests(unittest.TestCase):
             if button:
                 button.click().run()
 
+    def mark_feed_completed(self, app):
+        # Fixtures for the memory-specific tests represent an acknowledged
+        # transition, not just a client-side phase flag. The real transition
+        # is independently exercised by the feed-gate integration test.
+        state = app.session_state
+        event = {"event_id": "test-feed-completed", "event_type": "begin_recognition",
+                 "phase": "feed", "session_id": state["recording_session_id"],
+                 "participant_id": state["participant_id"], **state.get("participant_demographics", {})}
+        state["feed_events"] = [*state["feed_events"], event]
+        state["seen_event_ids"] = state["seen_event_ids"] | {event["event_id"]}
+        state["experiment_phase"] = "recognition_intro"
+
     def start_recognition(self):
         app = AppTest.from_file(str(APP)).run()
         app.checkbox[0].check().run()
         app.checkbox[1].check().run()
         app.button[0].click().run()
         self.complete_details(app)
-        app.session_state["experiment_phase"] = "recognition_intro"
+        self.mark_feed_completed(app)
         app.run()
         next(b for b in app.button if b.label == "Inizia il riconoscimento").click().run()
         self.assertFalse(app.exception)
@@ -270,7 +282,7 @@ class IntroductionTests(unittest.TestCase):
             plan = list(app.session_state["recognition_plan"])
             order = list(app.session_state["feed_post_order"])
             image_loader.reset_mock()
-            app.session_state["experiment_phase"] = "recognition_intro"
+            self.mark_feed_completed(app)
             app.run()
             self.assertFalse(app.exception)
             self.assertEqual(app.title[0].value, "Hai già visto questo volto?")
@@ -292,7 +304,7 @@ class IntroductionTests(unittest.TestCase):
                 raise OSError("Temporary image preparation failure")
             return prepare_images(paths)
 
-        app.session_state["experiment_phase"] = "recognition_intro"
+        self.mark_feed_completed(app)
         with patch("image_assets.prepare_images", side_effect=fail_memory):
             app.run()
         self.assertFalse(app.exception)
@@ -324,7 +336,7 @@ class IntroductionTests(unittest.TestCase):
             self.assertEqual(len(plan), 60)
             app.run()
             self.assertFalse(app.exception)
-            app.session_state["experiment_phase"] = "recognition_intro"
+            self.mark_feed_completed(app)
             app.run()
             self.assertFalse(app.exception)
             self.assertEqual(app.title[0].value, "Hai già visto questo volto?")
@@ -398,7 +410,7 @@ class IntroductionTests(unittest.TestCase):
         plan = list(app.session_state["recognition_plan"])
         participant = app.session_state["participant_id"]
         session = app.session_state["recording_session_id"]
-        app.session_state["experiment_phase"] = "recognition_intro"
+        self.mark_feed_completed(app)
         app.run()
         self.assertEqual(app.title[0].value, "Hai già visto questo volto?")
         self.assertTrue(any("OLD — Già visto" in text.value for text in app.markdown))
@@ -411,6 +423,35 @@ class IntroductionTests(unittest.TestCase):
         self.assertEqual({e["participant_id"] for e in app.session_state["feed_events"]}, {participant})
         self.assertTrue(all(e["participant_age"] == 24 and e["participant_gender"] == "woman" for e in app.session_state["feed_events"]))
         self.assertTrue(any(e["event_type"] == "recognition_started" for e in app.session_state["feed_events"]))
+
+    def test_stale_phase_cannot_expose_memory_before_committed_feed_completion(self):
+        app = AppTest.from_file(str(APP)).run()
+        app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
+        app.button[0].click().run()
+        self.complete_details(app)
+        self.assertFalse(app.exception)
+        state = app.session_state
+        for stale_phase in ("recognition_intro", "recognition"):
+            state["experiment_phase"] = stale_phase
+            app.run()
+            self.assertFalse(app.exception)
+            self.assertEqual(state["experiment_phase"], "feed")
+            self.assertFalse(any("Hai già visto" in title.value for title in app.title))
+            self.assertFalse(any("OLD — Già visto" in item.value for item in app.markdown))
+            self.assertFalse(any(b.label == "Inizia il riconoscimento" for b in app.button))
+            self.assertTrue(any("display:none!important" in item.value and
+                                ".st-key-recognition_info" in item.value for item in app.markdown))
+        # A completion event from a different session must not unlock memory.
+        state["feed_events"] = [*state["feed_events"], {
+            "event_id": "foreign-transition", "event_type": "begin_recognition",
+            "phase": "feed", "session_id": "other-session",
+            "participant_id": state["participant_id"]}]
+        state["experiment_phase"] = "recognition_intro"
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(state["experiment_phase"], "feed")
+        self.assertFalse(any("OLD — Già visto" in item.value for item in app.markdown))
 
     def test_feed_gate_rejects_fast_scroll_and_accepts_all_sustained_impressions(self):
         app = AppTest.from_file(str(APP)).run()
@@ -437,6 +478,31 @@ class IntroductionTests(unittest.TestCase):
         self.assertEqual(len([e for e in app.session_state["feed_events"] if e["event_type"] == "post_impression"]), 30)
         submit([{"event_id": "ready", "event_type": "begin_recognition"}])
         self.assertEqual(app.session_state["experiment_phase"], "recognition_intro")
+        self.assertTrue(any("OLD — Già visto" in item.value for item in app.markdown))
+        self.assertTrue(any(e["event_type"] == "begin_recognition" and
+                            e["session_id"] == app.session_state["recording_session_id"]
+                            for e in app.session_state["feed_events"]))
+
+    def test_final_batch_can_commit_feed_and_continue_together(self):
+        app = AppTest.from_file(str(APP)).run()
+        app.checkbox[0].check().run()
+        app.checkbox[1].check().run()
+        app.button[0].click().run()
+        self.complete_details(app)
+        rows = [{"event_id": f"view-{i}", "event_type": "post_impression",
+                 "post_id": post, "details": {"impression_version": 3,
+                 "visible_duration_ms": 300, "threshold": 0.6,
+                 "visibility_basis": "image_or_viewport"}}
+                for i, post in enumerate(app.session_state["feed_post_order"])]
+        rows.append({"event_id": "final-continue", "event_type": "begin_recognition"})
+        with patch("streamlit.components.v2.component",
+                   return_value=lambda **kwargs: SimpleNamespace(events=rows)):
+            app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["experiment_phase"], "recognition_intro")
+        self.assertEqual(sum(e["event_type"] == "post_impression"
+                             for e in app.session_state["feed_events"]), 30)
+        self.assertTrue(any("OLD — Già visto" in item.value for item in app.markdown))
 
     def test_recognition_state_advances_before_component_mount(self):
         app = self.start_recognition()

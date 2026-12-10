@@ -5,19 +5,33 @@ const FEED_IMPRESSION_MIN_MS = 300;
 const FEED_IMPRESSION_THRESHOLD = 0.6;
 const feedEventId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
+// A shared queue survives component reruns and blocked sessionStorage.
+// Only IDs explicitly acknowledged by the server can be removed.
 function feedOutbox(session, history) {
   const key = `instalab-outbox:${session}`;
-  let pending = [];
-  try { pending = JSON.parse(sessionStorage.getItem(key) || '[]'); } catch (_) {}
-  if (!Array.isArray(pending)) pending = [];
-  const acknowledged = new Set(history.map(e => e.event_id));
-  pending = pending.filter(e => e && !acknowledged.has(e.event_id));
-  const persist = () => { try {
-    if (pending.length) sessionStorage.setItem(key, JSON.stringify(pending));
+  const queues = globalThis.__instalabOutboxes ||= new Map();
+  let queue = queues.get(session);
+  if (!queue) {
+    let saved = [];
+    try {saved = JSON.parse(sessionStorage.getItem(key) || '[]');} catch (_) {}
+    queue = {pending: Array.isArray(saved) ? saved.filter(e=>e?.event_id) : [], acknowledged:new Set()};
+    queues.set(session, queue);
+  }
+  for(const event of history) if(event?.event_id) queue.acknowledged.add(event.event_id);
+  queue.pending = queue.pending.filter(e => !queue.acknowledged.has(e.event_id));
+  const persist = () => {try {
+    if(queue.pending.length) sessionStorage.setItem(key, JSON.stringify(queue.pending));
     else sessionStorage.removeItem(key);
-  } catch (_) { /* In-memory events remain available if browser storage is blocked. */ } };
+  } catch (_) { /* Keep the shared in-memory queue if browser storage is blocked. */ }};
   persist();
-  return {pending, push(event) {pending.push(event);persist();}};
+  return {
+    get pending() {return queue.pending;},
+    push(event) {
+      if(!queue.acknowledged.has(event.event_id) && !queue.pending.some(e=>e.event_id===event.event_id)) {
+        queue.pending.push(event);persist();
+      }
+    }
+  };
 }
 
 function feedVisibleBox(image) {
