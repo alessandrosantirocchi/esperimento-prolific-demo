@@ -144,7 +144,7 @@ export default function (component) {
     }
   };
   const armDeliveryRetry = () => {
-    if(delivery.timer || !waitingForCommit()) return;
+    if(delivery.timer || !waitingForCommit() || (delivery.attempts>=maxAttempts && Date.now()-delivery.sentAt>=retryMs)) return;
     delivery.timer = setTimeout(() => {
       delivery.timer=null;
       if(!root.isConnected || root.__instalab_state!==s || !waitingForCommit()) return;
@@ -547,7 +547,7 @@ export default function (component) {
     // Do not immediately resend the same batch on every server rerun.
     const signature=outbox.pending.map(e=>e.event_id).join('|');
     if(signature!==delivery.signature) {if(recognition || s.transitionPending) flushEvents();else scheduleFlush();}
-    else if(waitingForCommit() && delivery.attempts<maxAttempts) armDeliveryRetry();
+    else if(waitingForCommit()) armDeliveryRetry();
   }
   syncDeliveryStatus();
   const preloads=root.__imagePreloads ||= new Map();
@@ -563,12 +563,12 @@ export default function (component) {
   const flushHidden = () => {if(document.hidden) flushEvents();};
   if(!recognition) {
     document.addEventListener('visibilitychange', flushHidden);
-    window.addEventListener('pagehide', flushEvents);
+    window.addEventListener('pagehide', flushHidden);
   }
   return () => {
     if(delivery.timer) {clearTimeout(delivery.timer);delivery.timer=null;}
     document.removeEventListener('visibilitychange', flushHidden);
-    window.removeEventListener('pagehide', flushEvents);
+    window.removeEventListener('pagehide', flushHidden);
     if(observer)observer.disconnect();tracker?.cleanup();
     root.onclick=null;root.onsubmit=null;root.oninput=null;root.ondblclick=null;
   };
