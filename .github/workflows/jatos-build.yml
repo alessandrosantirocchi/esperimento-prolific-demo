@@ -1,0 +1,30 @@
+name: Build and verify InstaLab JATOS
+on:
+  pull_request:
+    paths:
+      - 'jatos/**'
+      - '.github/workflows/jatos-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pillow playwright
+      - run: python jatos/build.py dist/InstaLab_JATOS.jzip
+      - run: node --check jatos/feed.mjs && node --check jatos/study.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InstaLab-JATOS
+          path: dist/InstaLab_JATOS.jzip
+          if-no-files-found: error
+      - run: python -m playwright install --with-deps chromium
+      - run: python jatos/smoke_test.py dist/InstaLab_JATOS.jzip
